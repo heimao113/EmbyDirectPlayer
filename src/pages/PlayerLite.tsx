@@ -25,8 +25,12 @@ import { buildDeviceProfile, isAudioLocallyDecodable, pickPreferredAudioIndex } 
 import { fetchSubtitleText, toFixedFormatAss, setBilingualStripPref, getBilingualStripPref, stripJapaneseEvents } from '../player/subtitles'
 import { registerFontFaces } from '../player/fonts'
 import { mapUint8Array } from '@libmedia/cheap'
+import { attachMobileGestures } from '../player/mobileTouch'
 
 const WASM_BASE = new URL(import.meta.env.BASE_URL, location.href).href
+
+/** 长按临时倍速(松手恢复 1×) */
+const TEMP_RATE = 2
 
 /** 控制栏 SVG 图标(B 站风格线性,替代字符/emoji,跨平台渲染一致) */
 const I = {
@@ -195,9 +199,7 @@ export default function PlayerLite() {
   const readyAtRef = useRef(0)
   // 触屏设备:视频区单击 = 呼出控制栏(桌面单击 = 暂停)
   const coarsePointerRef = useRef(typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches)
-  const lastTapRef = useRef(0)
   const lastUiTickRef = useRef(0)
-  const tapStartedVisibleRef = useRef(false)
   const vDeadCountRef = useRef(0)
   // 音频存活以内核事件为准(FIRST_AUDIO_RENDERED);帧率统计在 wasm 模式恒为 0,不可作依据
   const audioAliveRef = useRef(false)
@@ -958,6 +960,9 @@ export default function PlayerLite() {
     return () => clearTimeout(t)
   }, [status, itemId])
 
+  const wakeLockSentinel: WakeLockSentinel | null = null
+  void wakeLockSentinel
+
   // ---------- 进度上报(开始 + 每 10 秒) ----------
   useEffect(() => {
     if (status !== 'ready') return
@@ -1269,6 +1274,56 @@ export default function PlayerLite() {
       if (!pausedRef.current) setShowControls(false)
     }, coarse ? 8000 : 3000)
   }, [])
+  // ---------- 移动端手势(B 站交互:双击快进退/长按倍速/拖动亮度音量/横向 scrub) ----------
+  useEffect(() => {
+    if (status !== 'ready') return
+    const surface = surfaceRef.current
+    if (!surface) return
+    const detach = attachMobileGestures(surface, {
+      onSingleTap: () => setShowControls((v) => {
+        if (!v) armHide()
+        else if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
+        return !v
+      }),
+      onDoubleTap: (zone) => {
+        setShowControls(true)
+        armHide()
+        if (zone === 'l') { commitSeek(Math.max(0, cur - 10)); flashSeek('l') }
+        else if (zone === 'r') { commitSeek(Math.min(dur || 1e9, cur + 10)); flashSeek('r') }
+        else togglePlay()
+      },
+      onLongPressStart: () => changeRate(TEMP_RATE),
+      onLongPressEnd: () => changeRate(1),
+      onVolume: (f) => { playerRef.current?.setVolume(f); setVolume(f); setMuted(f === 0) },
+      onBrightness: () => { /* 亮度遮罩由手势模块内部渲染 */ },
+      onScrubPreview: (deltaSec) => setCur(Math.max(0, Math.min(dur || 1e9, cur + deltaSec))),
+      onScrubCommit: (deltaSec) => commitSeek(Math.max(0, Math.min(dur || 1e9, cur + deltaSec))),
+      getVolume: () => volume,
+    })
+    return detach
+  }, [status, armHide, cur, dur, commitSeek, changeRate, volume])
+
+  // ---------- Wake Lock:播放中防熄屏,后台回来重取 ----------
+  useEffect(() => {
+    if (status !== 'ready') return
+    let lock: WakeLockSentinel | null = null
+    let released = false
+    const acquire = async () => {
+      try {
+        if (!released && navigator.wakeLock && !lock) lock = await navigator.wakeLock.request('screen')
+      } catch { /* ignore */ }
+    }
+    const onVis = () => {
+      if (document.visibilityState === 'visible' && !pausedRef.current) { lock = null; void acquire() }
+    }
+    void acquire()
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      released = true
+      try { lock?.release?.() } catch { /* ignore */ }
+      document.removeEventListener('visibilitychange', onVis)
+    }
+  }, [status])
   const pickSubTrack = useCallback((embyIndex: number) => {
     const player = playerRef.current
     if (!player) return
@@ -1455,11 +1510,6 @@ export default function PlayerLite() {
       <div
         className="ui-surface"
         ref={surfaceRef}
-        onTouchStart={() => {
-          // 记录按下瞬间控制栏的可见性:touchstart 先于浏览器补发的合成 mousemove/click,
-          // 以此为准就不会被"先唤醒再取反"搞成闪现
-          tapStartedVisibleRef.current = showControls
-        }}
         onClick={(e) => {
           // 本次点击用于恢复声音(刷新后无声),不切换播放/暂停
           if (audioRecoveringRef.current) {
@@ -1467,37 +1517,8 @@ export default function PlayerLite() {
             armHide()
             return
           }
-          // 触屏:单击呼出/隐藏控制栏;双击分区 —— 左 40% 快退 10s,右 40% 快进 10s,中间播放/暂停(B 站交互)
-          if (coarsePointerRef.current) {
-            const now = Date.now()
-            if (now - lastTapRef.current < 320) {
-              lastTapRef.current = 0
-              setShowControls(true)
-              armHide()
-              const rect = surfaceRef.current?.getBoundingClientRect()
-              const x = rect ? (e.clientX - rect.left) / rect.width : 0.5
-              if (x < 0.4) {
-                commitSeek(Math.max(0, cur - 10))
-                flashSeek('l')
-              } else if (x > 0.6) {
-                commitSeek(Math.min(dur || 1e9, cur + 10))
-                flashSeek('r')
-              } else {
-                togglePlay()
-              }
-            } else {
-              lastTapRef.current = now
-              if (tapStartedVisibleRef.current) {
-                if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
-                setShowControls(false)
-              } else {
-                setShowControls(true)
-                armHide()
-              }
-            }
-          } else {
-            togglePlay()
-          }
+          // 触屏的单击/双击/长按/拖动手势由手势模块接管(mobileTouch),鼠标保持原逻辑
+          if (!coarsePointerRef.current) togglePlay()
         }}
         onDoubleClick={toggleFullscreen}
       />
