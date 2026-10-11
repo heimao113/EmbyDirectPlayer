@@ -73,3 +73,17 @@ jobs:
           file: ./deploy/Dockerfile.prebuilt
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/embydirectplayer:latest
+      - name: 导出镜像 tar.gz(国内服务器 docker load 用)
+        run: |
+          docker save ghcr.io/${{ github.repository_owner }}/embydirectplayer:latest | gzip > embydirectplayer-image.tar.gz
+          mkdir -p image-release
+          mv embydirectplayer-image.tar.gz image-release/
+          cp -r dist image-release/dist
+      - name: 发布镜像包到 image-release 分支
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./image-release
+          publish_branch: image-release
+          force_orphan: true
+
