@@ -84,12 +84,33 @@ LOADED 事件 → 续播定位(超出片长自动回 0)→ play
 
 ## 快速开始
 
+### 方式一:一键安装到 Linux 服务器(推荐,无需 Node)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash
+```
+
+脚本自动完成:安装/检测 nginx → 下载最新构建 → 生成站点配置(SPA 回退 + COOP/COEP + 缓存)→ 重载。
+完成后访问 `http://服务器IP`,填入你的 Emby 服务器地址与账号即可。
+
+绑定域名 + 自动 HTTPS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash -s -- --domain player.example.com
+```
+
+以后更新:重跑同一条命令即可拉取最新构建。
+
+### 方式二:从源码运行
+
 ```bash
 npm install
 npm run dev          # 开发
 npm run build        # 产物 dist/(base 由 VITE_BASE 决定,默认 /stream/)
 ./build-deploy.sh    # 构建并部署(SITE 环境变量指定目标目录)
 ```
+
+部署的静态服务器**必须配 SPA 回退**(所有路径回落 index.html),否则刷新子路径会 404(nginx 示例见下方部署要点)。
 
 ### Docker 部署(可选)
 
