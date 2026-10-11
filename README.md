@@ -96,7 +96,7 @@ Docker 一键部署(装好 Docker 的服务器):
 curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash -s -- --docker
 ```
 
-自动安装 Docker(如缺)→ 拉取源码 → 构建镜像 → 启动,双入口:80(HTTP)/ 8443(HTTPS 自签)。
+自动安装 Docker(如缺)→ 拉取源码 → 构建镜像 → 启动。**单入口:8443(HTTPS)**,访问时地址栏务必带 `https://`。
 
 脚本自动完成:安装/检测 nginx → 下载最新构建 → 生成站点配置(SPA 回退 + COOP/COEP + 缓存)→ 重载。
 完成后访问 `http://服务器IP`,填入你的 Emby 服务器地址与账号即可。
@@ -145,8 +145,7 @@ docker compose -f deploy/docker-compose.yml up -d --build   # 80(HTTP)+ 8443(HTT
 ```
 
 内置 nginx 已配好 SPA 回退、COOP/COEP、静态资源缓存策略,无需宿主机任何配置。
-- `http://服务器IP:8080` — 常规入口
-- `https://服务器IP:8443` — **推荐**:HTTPS 下多线程软解解锁,弱设备播放更流畅(自签证书,浏览器警告一次即可)
+- `https://服务器IP:8443` — **唯一入口(HTTPS)**:多线程软解解锁,弱设备播放更流畅(自签证书,浏览器警告一次即可;地址栏务必带 https://)
 
 部署后访问 `https://你的域名/stream/`,填入你的 Emby 服务器地址与账号登录即可。
 
