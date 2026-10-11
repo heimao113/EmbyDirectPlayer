@@ -14,6 +14,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
     --domain=*) DOMAIN="${1#*=}"; shift ;;
+    --port) PORT="$2"; shift 2 ;;
+    --port=*) PORT="${1#*=}"; shift ;;
     *) echo "未知参数: $1"; exit 1 ;;
   esac
   shift || true
@@ -40,17 +42,24 @@ rm -rf "$WEB_ROOT"/*
 tar -xzf /tmp/emby-player.tar.gz -C "$WEB_ROOT" --strip-components=1
 
 echo "==> 3/5 生成站点配置(SPA 回退 + COOP/COEP + 缓存)"
-# 端口探测:80 被占用则自动换空闲端口
-PORT=80
-for P in 80 8080 8880 8081; do
-  if (exec 3<>/dev/tcp/127.0.0.1/$P) 2>/dev/null; then
-    exec 3>&- 3<&- || true
-    continue
-  fi
-  PORT=$P
-  break
-done
-[[ "$PORT" != "80" ]] && echo "80 端口被占用,自动改用 $PORT"
+# 端口探测:按候选顺序找第一个空闲端口;可用 --port 手动指定
+if [[ -z "${PORT:-}" ]]; then
+  for P in 80 8080 8880 8081 9800 18080; do
+    if (exec 3<>/dev/tcp/127.0.0.1/$P) 2>/dev/null; then
+      exec 3>&- 3<&- || true
+      continue
+    fi
+    PORT=$P
+    break
+  done
+fi
+if [[ -z "${PORT:-}" ]]; then
+  echo "✗ 部署未成功:候选端口 80/8080/8880/8081/9800/18080 全部被占用。"
+  echo "  查看本机已占用端口: ss -tlnp"
+  echo "  指定一个空闲端口重试: bash install.sh --port 端口号"
+  exit 1
+fi
+echo "==> 使用端口: $PORT"
 CONF=""
 for D in /etc/nginx/conf.d /etc/nginx/sites-available; do
   [[ -d "$D" ]] && CONF="$D/emby-player.conf" && break
@@ -95,7 +104,23 @@ IP=$(curl -fsSL -m 5 https://ifconfig.me 2>/dev/null || hostname -I | awk '{prin
 URL="http://${IP}"
 [[ "$PORT" != "80" ]] && URL="${URL}:${PORT}"
 [[ -n "$DOMAIN" ]] && URL="https://$DOMAIN"
+
+# ---- 部署结果自检:失败时把原因写明白 ----
+HTTP_CODE="000"
+if command -v curl >/dev/null 2>&1; then
+  sleep 1
+  HTTP_CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:$PORT/" 2>/dev/null || echo 000)
+fi
 echo
-echo "✅ 安装完成: $URL"
-echo "   用户打开网址 → 填 Emby 服务器地址 + 账号密码 即可使用"
-echo "   以后更新: 重跑本脚本即可拉取最新构建"
+if [[ "$HTTP_CODE" == "200" ]]; then
+  echo "✅ 部署成功: $URL"
+  echo "   用户打开网址 → 填 Emby 服务器地址 + 账号密码 即可使用"
+  echo "   以后更新: 重跑本脚本即可拉取最新构建"
+else
+  echo "⚠ 部署未成功(本机 $PORT 返回 $HTTP_CODE)。常见原因按顺序排查:"
+  echo "   1) 端口被其他程序抢占: ss -tlnp | grep $PORT"
+  echo "      → 换端口重跑: bash install.sh --port 端口号"
+  echo "   2) nginx 启动失败: journalctl -u nginx --no-pager | tail -10"
+  echo "   3) 防火墙未放行 $PORT(表现为本机正常、远程打不开): 放行后重试"
+  exit 1
+fi
