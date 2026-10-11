@@ -90,6 +90,14 @@ LOADED 事件 → 续播定位(超出片长自动回 0)→ play
 curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash
 ```
 
+Docker 一键部署(装好 Docker 的服务器):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash -s -- --docker
+```
+
+自动安装 Docker(如缺)→ 拉取源码 → 构建镜像 → 启动,双入口:80(HTTP)/ 8443(HTTPS 自签)。
+
 脚本自动完成:安装/检测 nginx → 下载最新构建 → 生成站点配置(SPA 回退 + COOP/COEP + 缓存)→ 重载。
 完成后访问 `http://服务器IP`,填入你的 Emby 服务器地址与账号即可。
 

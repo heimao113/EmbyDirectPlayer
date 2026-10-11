@@ -17,6 +17,7 @@ while [[ $# -gt 0 ]]; do
     --port) PORT="$2"; shift 2 ;;
     --port=*) PORT="${1#*=}"; shift ;;
     --uninstall) MODE="uninstall"; shift ;;
+    --docker) MODE="docker"; shift ;;
     *) echo "未知参数: $1"; exit 1 ;;
   esac
   shift || true
@@ -43,6 +44,31 @@ rm -rf "$WEB_ROOT"/*
 tar -xzf /tmp/emby-player.tar.gz -C "$WEB_ROOT" --strip-components=1
 
 echo "==> 3/5 生成站点配置(SPA 回退 + COOP/COEP + 缓存)"
+# Docker 部署模式:安装 Docker(如缺)→ 拉取仓库 → 构建镜像并启动(80/8443 双入口)
+if [[ "${MODE:-install}" == "docker" ]]; then
+  echo "==> Docker 部署模式"
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "==> 未检测到 Docker,自动安装…"
+    curl -fsSL https://get.docker.com | sh
+  fi
+  docker compose version >/dev/null 2>&1 || { echo "缺少 docker compose 插件,请升级 Docker"; exit 1; }
+  APP_DIR="/opt/EmbyDirectPlayer"
+  mkdir -p "$APP_DIR"
+  echo "==> 拉取源码到 $APP_DIR …"
+  wget -qO /tmp/repo.tar.gz https://github.com/heimao113/EMBY-/archive/refs/heads/main.tar.gz
+  tar -xzf /tmp/repo.tar.gz -C "$APP_DIR" --strip-components=1
+  cd "$APP_DIR"
+  echo "==> 构建镜像并启动(首次构建需要几分钟)…"
+  docker compose -f deploy/docker-compose.yml up -d --build
+  IP=$(curl -fsSL -m 5 https://ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')
+  echo
+  echo "✅ Docker 部署完成"
+  echo "   HTTP  : http://${IP}:8080"
+  echo "   HTTPS : https://${IP}:8443(自签证书,首次访问接受警告)"
+  echo "   更新  : cd $APP_DIR && git pull && docker compose -f deploy/docker-compose.yml up -d --build"
+  exit 0
+fi
+
 # 卸载模式:移除网页文件与站点配置(nginx 本体保留)
 if [[ "${MODE:-install}" == "uninstall" ]]; then
   echo "==> 卸载 Emby 直连播放器"
