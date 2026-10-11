@@ -89,11 +89,13 @@ jobs:
           mv embydirectplayer-image.tar.gz image-release/
           cp -r dist image-release/dist
       - name: 附加镜像包到 Release(稳定下载链接)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create image-latest --title "Docker 镜像(自动构建)" --notes "docker load -i embydirectplayer-image.tar.gz 后 docker run 即可" --clobber 2>/dev/null || true
-          gh release upload image-latest image-release/embydirectplayer-image.tar.gz --clobber
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: image-latest
+          name: Docker 镜像(自动构建)
+          body: "docker load -i embydirectplayer-image.tar.gz 后 docker run 即可"
+          files: image-release/embydirectplayer-image.tar.gz
+          fail_on_unmatched_files: true
       - name: 发布镜像包到 image-release 分支
         uses: peaceiris/actions-gh-pages@v4
         with:
