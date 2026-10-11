@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { useApp } from '../state'
 import { REGISTER_URL, SAME_ORIGIN_ONLY, SERVER_PLACEHOLDER, DEFAULT_SERVER, APP_NAME } from '../config'
+import { normalizeServer } from '../api/emby'
 
 export default function Login() {
   const { auth, api, signIn } = useApp()
@@ -16,6 +17,35 @@ export default function Login() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [testState, setTestState] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [testing, setTesting] = useState(false)
+
+  // 任意 Emby 服务器:地址规范化(补协议、去尾部斜杠和 /emby 后缀)
+  const serverAddr = () => normalizeServer(server)
+
+  // 连接测试:公开接口,无需账号,立刻反馈地址是否可用
+  const testConnection = async () => {
+    if (!server.trim()) return
+    setTesting(true)
+    setTestState(null)
+    try {
+      const base = normalizeServer(server)
+      const res = await fetch(`${base}/emby/System/Info/Public`)
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const info = await res.json()
+      setTestState({ ok: true, msg: `✓ 已连接:${info.ServerName} · Emby ${info.Version}` })
+    } catch (e) {
+      const httpsIssue = location.protocol === 'https:' && /^http:\/\//i.test(server.trim())
+      setTestState({
+        ok: false,
+        msg: httpsIssue
+          ? '✗ 本页是 HTTPS,HTTP 的 Emby 会被浏览器拦截——请给 Emby 配置 HTTPS'
+          : '✗ 连接失败:检查地址是否正确、服务器是否在线',
+      })
+    } finally {
+      setTesting(false)
+    }
+  }
 
   if (auth) return <Navigate to="/" replace />
 
@@ -24,7 +54,12 @@ export default function Login() {
     setError('')
     setBusy(true)
     try {
-      const info = await api.login(server, username.trim(), password)
+      if (location.protocol === 'https:' && /^http:\/\//i.test(server.trim())) {
+        setError('本页是 HTTPS,无法连接 HTTP 的 Emby(浏览器混合内容拦截)。请给 Emby 配置 HTTPS。')
+        setBusy(false)
+        return
+      }
+      const info = await api.login(serverAddr(), username.trim(), password)
       localStorage.setItem('emby-web-player/lastServer', info.server)
       signIn(info)
       navigate('/')
@@ -49,15 +84,24 @@ export default function Login() {
           {!SAME_ORIGIN_ONLY && (
             <div className="lc-field">
               <label className="lc-label" htmlFor="lc-server">Emby 服务器地址</label>
-              <input
-                id="lc-server"
-                className="lc-input"
-                value={server}
-                onChange={(e) => setServer(e.target.value)}
-                placeholder={SERVER_PLACEHOLDER}
-                autoComplete="url"
-                inputMode="url"
-              />
+              <div className="lc-server-row">
+                <input
+                  id="lc-server"
+                  className="lc-input"
+                  value={server}
+                  onChange={(e) => { setServer(e.target.value); setTestState(null) }}
+                  onBlur={() => { if (server.trim()) setServer(normalizeServer(server)) }}
+                  placeholder={SERVER_PLACEHOLDER}
+                  autoComplete="url"
+                  inputMode="url"
+                />
+                <button type="button" className="lc-test-btn" onClick={() => { void testConnection() }} disabled={testing || !server.trim()}>
+                  {testing ? '测试中…' : '测试'}
+                </button>
+              </div>
+              {testState && (
+                <div className={`lc-test-result ${testState.ok ? 'ok' : 'bad'}`}>{testState.msg}</div>
+              )}
             </div>
           )}
           <div className="lc-field">

@@ -34,11 +34,11 @@ function getOrCreateDeviceId(): string {
   return id
 }
 
-/** 用户输入的服务器地址做归一化:去尾部斜杠和已有的 /emby 后缀 */
+/** 用户输入的服务器地址做归一化:去尾部斜杠和已有的 /emby 后缀;无协议时默认 HTTPS */
 export function normalizeServer(input: string): string {
   let s = input.trim().replace(/\/+$/, '')
   if (/\/emby$/i.test(s)) s = s.slice(0, -5)
-  if (!/^https?:\/\//i.test(s)) s = 'http://' + s
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s
   return s
 }
 
