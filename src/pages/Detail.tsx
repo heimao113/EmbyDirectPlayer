@@ -126,9 +126,11 @@ export default function Detail() {
                   </button>
                   <button className="cta-ghost">♡ 加入收藏</button>
                 </div>
-                <button className="cta-line2" onClick={() => { void startPlay(MIRROR_SERVER) }} title={`经 ${MIRROR_SERVER} 反代播放`}>
-                  ⇄ {playLabel} · 备用线路
-                </button>
+                {MIRROR_SERVER && (
+                  <button className="cta-line2" onClick={() => { void startPlay(MIRROR_SERVER) }} title={`经 ${MIRROR_SERVER} 反代播放`}>
+                    ⇄ {playLabel} · 备用线路
+                  </button>
+                )}
               </div>
             )}
           </div>

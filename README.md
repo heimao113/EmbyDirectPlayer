@@ -58,7 +58,7 @@ LOADED 事件 → 续播定位(超出片长自动回 0)→ play
 ```
 ├── index.html                 # 入口(标题/favicon)
 ├── src/
-│   ├── config.ts              # ★ 站点配置:站名 / 注册页 / 备用线路
+│   ├── config.ts              # ★ 站点配置(env 驱动:.env.local 覆盖)
 │   ├── api/
 │   │   ├── emby.ts            # EmbyApi:登录/PlaybackInfo/进度/字幕提取/withServer 线路克隆
 │   │   └── types.ts           # Emby 接口类型
@@ -86,20 +86,35 @@ LOADED 事件 → 续播定位(超出片长自动回 0)→ play
 
 ```bash
 npm install
-npm run dev          # 开发(需在 src/config.ts 或登录后使用你的 Emby 地址)
-npm run build        # 产物 dist/,base=/stream/
+npm run dev          # 开发
+npm run build        # 产物 dist/(base 由 VITE_BASE 决定,默认 /stream/)
 ./build-deploy.sh    # 构建并部署(SITE 环境变量指定目标目录)
 ```
 
-首次使用:部署后访问 `https://你的域名/stream/`,登录你的 Emby 账号即可。
+部署后访问 `https://你的域名/stream/`,填入你的 Emby 服务器地址与账号登录即可。
 
-## 配置项(src/config.ts)
+## 配置(.env.local,gitignored)
 
-| 配置 | 说明 |
-|---|---|
-| `APP_NAME` | 站点名(浏览器标签) |
-| `REGISTER_URL` | 注册页外链 |
-| `MIRROR_SERVER` | 备用反代线路完整地址;留空隐藏"备用线路"入口 |
+所有站点私有值通过 `.env.local` 注入(参考 Vite 环境变量约定),仓库内不含任何私有信息:
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `VITE_APP_NAME` | `Emby 直连播放器` | 站点名(浏览器标签) |
+| `VITE_REGISTER_URL` | 空 | 注册页外链;留空隐藏注册入口 |
+| `VITE_MIRROR_SERVER` | 空 | 备用反代线路;留空隐藏"备用线路"按钮 |
+| `VITE_SAME_ORIGIN_ONLY` | 关 | 置 `1` 时登录页隐藏服务器地址输入(与 Emby 同域部署) |
+| `VITE_SERVER_PLACEHOLDER` | 见代码 | 登录页服务器输入框占位符 |
+| `VITE_BASE` | `/stream/` | 构建子路径(vite base) |
+
+`.env.local` 示例:
+
+```ini
+VITE_APP_NAME=我的影院
+VITE_REGISTER_URL=https://example.com/register
+VITE_MIRROR_SERVER=https://emby2.example.com
+VITE_SAME_ORIGIN_ONLY=1
+VITE_BASE=/stream/
+```
 
 ## 部署要点
 
@@ -152,9 +167,9 @@ emby1.example.com {
 
 ## 隐私与安全
 
-- 仓库不含任何凭据/服务器 IP/内网信息;登录 token 只存浏览器 localStorage
+- 仓库不含任何凭据/服务器 IP/内网信息/私有域名;登录 token 只存浏览器 localStorage
+- 站点私有值(站名/注册页/备用线路)全部走 `.env.local`(gitignored),仓库内只有通用默认值
 - 内部文档、测试脚本(含会话注入的验证脚本)均在 `.gitignore` 中,不入库
-- 自部署时请把 `src/config.ts` 的注册页与备用线路改成你自己的地址
 
 ## 已知限制
 

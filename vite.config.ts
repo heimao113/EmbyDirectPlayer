@@ -1,10 +1,10 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
 
 export default defineConfig({
   // 部署在站点子路径(如 /stream/)时,构建产物必须带此前缀;按自己的部署路径修改
-  base: '/stream/',
+  base: loadEnv(process.env.NODE_ENV ?? '', process.cwd(), '').VITE_BASE ?? '/stream/',
   plugins: [
     react(),
     // libmedia avplayer 的 webpack 分块(163.avplayer.js 等)在运行时按
