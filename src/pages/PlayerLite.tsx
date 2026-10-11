@@ -85,12 +85,29 @@ function reportFatal(msg: string) {
   } catch { /* ignore */ }
 }
 
+/** 视频 wasm 软解解码器实际拉取记录:拉取过 = 软解,没拉取 = WebCodecs 硬解 */
+const WASM_VDEC_USED = new Set<number>()
+
+/** 编码名 → AVCodecID(用于判断视频是否走了 wasm 软解) */
+const VIDEO_CODEC_ID: Record<string, number> = {
+  h264: AVCodecID.AV_CODEC_ID_H264,
+  hevc: AVCodecID.AV_CODEC_ID_HEVC,
+  h265: AVCodecID.AV_CODEC_ID_HEVC,
+  av1: AVCodecID.AV_CODEC_ID_AV1,
+  vp8: AVCodecID.AV_CODEC_ID_VP8,
+  vp9: AVCodecID.AV_CODEC_ID_VP9,
+  mpeg2video: AVCodecID.AV_CODEC_ID_MPEG2VIDEO,
+  mpeg4: AVCodecID.AV_CODEC_ID_MPEG4,
+}
+const VIDEO_CODEC_IDS = new Set(Object.values(VIDEO_CODEC_ID))
+
 /** 官方示例同款:getWasm 按 codecId 返回自托管解码器 */
 function getWasm(type: 'decoder' | 'resampler' | 'stretchpitcher', codecId?: number): string {
   const v = WASM_SIMD ? 'simd' : ''
   const suffix = v ? `-${v}` : ''
   const d = `${WASM_BASE}wasm/decode/`
   if (type === 'decoder' && codecId !== undefined) {
+    if (VIDEO_CODEC_IDS.has(codecId)) WASM_VDEC_USED.add(codecId)
     const map: Record<number, string> = {
       [AVCodecID.AV_CODEC_ID_AAC]: `${d}aac${suffix}.wasm`,
       [AVCodecID.AV_CODEC_ID_MP3]: `${d}mp3${suffix}.wasm`,
@@ -814,6 +831,7 @@ export default function PlayerLite() {
           setSelectedAudioId(Number(playerRef.current?.getSelectedAudioStreamId?.() ?? -1))
         } catch { /* ignore */ }
         // 字幕装载:不阻塞视频,ready 后尽快挂上
+        WASM_VDEC_USED.clear()
         const subs = await (extSubsPRef.current ?? Promise.resolve([]))
         if (cancelled) return
         extSubsLoadedRef.current = subs
@@ -1003,6 +1021,7 @@ export default function PlayerLite() {
     audioAliveRef.current = false
     setStage('正在恢复播放…')
     try {
+      WASM_VDEC_USED.clear()
       await player.load(srcRef.current.url, { ext: srcRef.current.ext } as never)
       await attachSubtitles()
       if (atSec > 0) {
@@ -1352,7 +1371,11 @@ export default function PlayerLite() {
         aMbps: (aMbps * 1000).toFixed(0),
         pipeline: isMSE ? 'MSE' : 'WASM',
         dropped: Number(st?.videoFrameDropCount ?? 0),
-        decodeLabel: isMSE ? '浏览器解码' : 'WASM 软解',
+        decodeLabel: isMSE
+          ? '浏览器解码'
+          : (vEm?.Codec && WASM_VDEC_USED.has(VIDEO_CODEC_ID[(vEm.Codec ?? '').toLowerCase()])
+              ? 'WASM 软解'
+              : 'WebCodecs 硬解'),
       })
     }
     collect()
@@ -1640,8 +1663,9 @@ export default function PlayerLite() {
                 />
               </svg>
               <div className="ui-diag-sec">解码</div>
-              <div className="ui-diag-v strong">{diag.vCodec} · {diag.width}×{diag.height}{diag.pipeline === 'WASM' ? ` · ${diag.fps.toFixed(2)}fps` : ''}</div>
-              <div className="ui-diag-v dim">音频 {diag.aCodec}{diag.aCh ? ` ${diag.aCh}ch` : ''} · {diag.decodeLabel}</div>
+              <div className="ui-diag-v strong">{diag.vCodec} · {diag.decodeLabel}{diag.pipeline === 'WASM' ? ` · ${diag.fps.toFixed(2)}fps` : ''}</div>
+              <div className="ui-diag-v dim">{diag.width}×{diag.height}{diag.height >= 2160 ? ' 4K' : diag.height >= 1080 ? ' 1080P' : diag.height > 0 ? ` ${diag.height}P` : ''}</div>
+              <div className="ui-diag-v dim">音频 {diag.aCodec}{diag.aCh ? ` ${diag.aCh}ch` : ''} · WASM 软解</div>
               <div className="ui-diag-sec">渲染</div>
               <div className="ui-diag-v">{diag.pipeline === 'MSE' ? '播放器 MSE 画面' : '播放器自渲染画面'}</div>
               <div className="ui-diag-sec">显示</div>
