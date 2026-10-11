@@ -60,6 +60,15 @@ if [[ -z "${PORT:-}" ]]; then
   exit 1
 fi
 echo "==> 使用端口: $PORT"
+SSL_PORT=$((PORT + 1))
+
+# 自签证书:HTTP(IP)访问时浏览器会忽略 COOP/COEP 头 → 多线程软解被禁 → 卡顿杂音;
+# HTTPS 访问解锁多线程软解。局域网自用接受一次自签警告即可。
+mkdir -p /etc/nginx/ssl
+if [[ ! -s /etc/nginx/ssl/emby-player.crt ]]; then
+  openssl req -x509 -newkey rsa:2048 -keyout /etc/nginx/ssl/emby-player.key \
+    -out /etc/nginx/ssl/emby-player.crt -days 3650 -nodes -subj "/CN=emby-player.lan" 2>/dev/null
+fi
 CONF=""
 for D in /etc/nginx/conf.d /etc/nginx/sites-available; do
   [[ -d "$D" ]] && CONF="$D/emby-player.conf" && break
@@ -68,6 +77,9 @@ done
 
 SERVER_BLOCK="server {
     listen $PORT;
+    listen ${SSL_PORT} ssl;
+    ssl_certificate /etc/nginx/ssl/emby-player.crt;
+    ssl_certificate_key /etc/nginx/ssl/emby-player.key;
     root $WEB_ROOT;
     index index.html;
     location /assets/ {
@@ -108,20 +120,25 @@ nginx -t
 systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || (systemctl enable --now nginx && sleep 1)
 
 IP=$(curl -fsSL -m 5 https://ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')
-URL="http://${IP}"
-[[ "$PORT" != "80" ]] && URL="${URL}:${PORT}"
-[[ -n "$DOMAIN" ]] && URL="https://$DOMAIN"
+HTTP_URL="http://${IP}"
+[[ "$PORT" != "80" ]] && HTTP_URL="${HTTP_URL}:${PORT}"
+HTTPS_URL="https://${IP}:${SSL_PORT}"
+[[ -n "$DOMAIN" ]] && HTTPS_URL="https://$DOMAIN"
 
 # ---- 部署结果自检:失败时把原因写明白 ----
 HTTP_CODE="000"
 if command -v curl >/dev/null 2>&1; then
   sleep 1
-  HTTP_CODE=$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:$PORT/" 2>/dev/null || echo 000)
+  HTTP_CODE=$(curl -sk -o /dev/null -w '%{http_code}' -m 5 "https://127.0.0.1:${SSL_PORT}/" 2>/dev/null || echo 000)
 fi
 echo
 if [[ "$HTTP_CODE" == "200" ]]; then
-  echo "✅ 部署成功: $URL"
+  echo "✅ 部署成功"
+  echo "   HTTP  入口: ${HTTP_URL}(兼容入口)"
+  echo "   HTTPS 入口: ${HTTPS_URL}(推荐:解锁多线程软解,播放更流畅;首次访问需接受自签证书警告)"
   echo "   用户打开网址 → 填 Emby 服务器地址 + 账号密码 即可使用"
+  echo "   说明: HTTP 访问时浏览器会忽略 COOP/COEP 头 → 软解退化为单线程(可能卡顿/杂音);"
+  echo "         HTTPS 访问则多线程软解解锁。原因: 非 HTTPS 来源被视为不可信,跨域隔离被禁用。"
   echo "   以后更新: 重跑本脚本即可拉取最新构建"
 else
   echo "⚠ 部署未成功(本机 $PORT 返回 $HTTP_CODE)。常见原因按顺序排查:"

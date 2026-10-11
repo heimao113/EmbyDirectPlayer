@@ -115,11 +115,12 @@ npm run build        # 产物 dist/(base 由 VITE_BASE 决定,默认 /stream/)
 ### Docker 部署(可选)
 
 ```bash
-docker compose -f deploy/docker-compose.yml up -d --build   # 8080 端口
+docker compose -f deploy/docker-compose.yml up -d --build   # 80(HTTP)+ 8443(HTTPS 自签)
 ```
 
 内置 nginx 已配好 SPA 回退、COOP/COEP、静态资源缓存策略,无需宿主机任何配置。
-打开 `http://服务器IP:8080`,填入你的 Emby 地址与账号即可。
+- `http://服务器IP:8080` — 常规入口
+- `https://服务器IP:8443` — **推荐**:HTTPS 下多线程软解解锁,弱设备播放更流畅(自签证书,浏览器警告一次即可)
 
 部署后访问 `https://你的域名/stream/`,填入你的 Emby 服务器地址与账号登录即可。
 
