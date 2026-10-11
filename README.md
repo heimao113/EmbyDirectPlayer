@@ -91,6 +91,15 @@ npm run build        # 产物 dist/(base 由 VITE_BASE 决定,默认 /stream/)
 ./build-deploy.sh    # 构建并部署(SITE 环境变量指定目标目录)
 ```
 
+### Docker 部署(可选)
+
+```bash
+docker compose -f deploy/docker-compose.yml up -d --build   # 8080 端口
+```
+
+内置 nginx 已配好 SPA 回退、COOP/COEP、静态资源缓存策略,无需宿主机任何配置。
+打开 `http://服务器IP:8080`,填入你的 Emby 地址与账号即可。
+
 部署后访问 `https://你的域名/stream/`,填入你的 Emby 服务器地址与账号登录即可。
 
 ## 配置(.env.local,gitignored)
@@ -175,7 +184,7 @@ emby1.example.com {
 
 - TrueHD 音轨无 wasm 解码器,遇到时会请求服务器做音频转码(视频仍直连)
 - 杜比视界 Profile 5 无解(会色彩异常);Profile 8 按 HDR10/SDR 播
-- 启用了二步验证的 Emby 账号无法登录(登录页未提供动态码输入)
+- 启用了二步验证的 Emby 账号无法登录:登录页不提供动态码输入。源码登录逻辑兼容 Emby 2FA 插件的 `密码:动态码` 拼接惯例(如 LDAP/2FA 插件),但网页端未提供入口;需要 2FA 的账号请暂用官方客户端
 - 网页端不发起任何转码:硬解不可用且 WASM 也带不动的极高码率片源只能靠多线程软解
 
 ## 致谢
