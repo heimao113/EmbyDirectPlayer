@@ -73,6 +73,13 @@ jobs:
           file: ./deploy/Dockerfile.prebuilt
           push: true
           tags: ghcr.io/${{ github.repository_owner }}/embydirectplayer:latest
+      - name: 载入本地 docker(供导出 tar.gz)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./deploy
+          file: ./deploy/Dockerfile.prebuilt
+          load: true
+          tags: ghcr.io/${{ github.repository_owner }}/embydirectplayer:latest
       - name: 导出镜像 tar.gz(国内服务器 docker load 用)
         run: |
           set -eo pipefail
