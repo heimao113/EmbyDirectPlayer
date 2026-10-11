@@ -60,13 +60,13 @@ export default function PlayDialog({ item, onClose }: { item: BaseItem; onClose:
   const v = ms?.MediaStreams?.find((x) => x.Type === 'Video')
   const a = ms?.MediaStreams?.find((x) => x.Type === 'Audio')
 
-  const versionName = [
-    resLabel(v?.Height, v?.Width),
-    (v as { VideoRange?: string })?.VideoRange ?? 'SDR',
-    (v?.Codec ?? '').toUpperCase(),
-  ]
-    .filter(Boolean)
-    .join(' ')
+  const versionNameOf = (m?: MediaSource): string => {
+    const v = m?.MediaStreams?.find((x) => x.Type === 'Video')
+    const vr = (v as { VideoRange?: string })?.VideoRange ?? 'SDR'
+    return [resLabel(v?.Height, v?.Width), vr, (v?.Codec ?? '').toUpperCase()].filter(Boolean).join(' ')
+  }
+  // 选定版本的名称(开始播放按钮展示用)
+  const versionName = versionNameOf(ms)
 
   const start = () => {
     if (busy) return
@@ -136,7 +136,7 @@ export default function PlayDialog({ item, onClose }: { item: BaseItem; onClose:
                     <span className="pd-check">{i === sel ? '✓' : ''}</span>
                     <span className="pd-card-main">
                       <b>
-                        {versionName}
+                        {versionNameOf(m)}
                         {sources.length > 1 ? ` #${i + 1}` : ''}
                       </b>
                       <span className="pd-tags">{tags.map((t, j) => <em key={j}>{t}</em>)}</span>
