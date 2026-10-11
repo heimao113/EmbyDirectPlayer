@@ -90,10 +90,11 @@ export class EmbyApi {
 
   private async request<T>(
     path: string,
-    opts: { method?: string; params?: QueryParams; body?: unknown } = {},
+    opts: { method?: string; params?: QueryParams; body?: unknown; keepalive?: boolean } = {},
   ): Promise<T> {
     const auth = this.mustAuth()
     const res = await fetch(this.url(path, opts.params), {
+      keepalive: opts.keepalive,
       method: opts.method ?? 'GET',
       headers: {
         'X-Emby-Token': auth.token,
@@ -344,9 +345,11 @@ export class EmbyApi {
   }
 
   reportStopped(body: Record<string, unknown>) {
+    // keepalive:刷新/关闭页面时上报也能送达(续播位置不丢)
     return this.request('/emby/Sessions/Playing/Stopped', {
       method: 'POST',
       body: this.sessionBody(body),
+      keepalive: true,
     })
   }
 
