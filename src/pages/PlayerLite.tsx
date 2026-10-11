@@ -201,6 +201,10 @@ export default function PlayerLite() {
   const vDeadCountRef = useRef(0)
   // 音频存活以内核事件为准(FIRST_AUDIO_RENDERED);帧率统计在 wasm 模式恒为 0,不可作依据
   const audioAliveRef = useRef(false)
+  // 续播目标秒数(>0 时生效);在首帧渲染后应用,规避 LOADED 瞬间 seek 静默失败
+  const resumeSecRef = useRef(0)
+  // 音频上下文被挂起而暂停时的位置(恢复后重锚,防音频时钟把播放拽回 0)
+  const suspendPosRef = useRef(0)
   // 播放后若 AudioContext 被自动播放策略挂起 → 主动暂停,等用户手势再续(否则音频时钟会把播放拽回 0)
   const smartPlay = useCallback(() => {
     const p = playerRef.current
@@ -210,6 +214,7 @@ export default function PlayerLite() {
       try {
         const AP = AVPlayer as unknown as { isAudioContextSuspended?: () => boolean }
         if (AP.isAudioContextSuspended?.()) {
+          suspendPosRef.current = Number(p.currentTime ?? 0) / 1000
           p.pause()
           setAudioDead(true)
         }
@@ -542,8 +547,19 @@ export default function PlayerLite() {
         audioRecoveringRef.current = true
         window.setTimeout(() => { audioRecoveringRef.current = false }, 900)
         recoverAudioCtx()
-        // 手势在场,恢复上下文后自动续播(从暂停的续播位继续)
-        window.setTimeout(() => smartPlay(), 250)
+        // 手势在场,恢复上下文后自动续播;音频时钟可能归零,重锚回挂起前位置
+        window.setTimeout(() => {
+          smartPlay()
+          const pos = suspendPosRef.current
+          const p = playerRef.current
+          if (pos > 1 && p) {
+            const nowSec = Number(p.currentTime ?? 0) / 1000
+            if (Math.abs(nowSec - pos) > 2) {
+              lastSeekDoneRef.current = Date.now()
+              void p.seek(BigInt(Math.round(pos * 1000))).catch(() => {})
+            }
+          }
+        }, 250)
       }
     }
     document.addEventListener('pointerdown', onGesture)
@@ -604,11 +620,50 @@ export default function PlayerLite() {
     player.on(Events.FIRST_AUDIO_RENDERED, () => { audioAliveRef.current = true; setAudioDead(false) })
     player.on(Events.AUDIO_CONTEXT_RUNNING, () => { audioAliveRef.current = true; setAudioDead(false) })
     player.on(Events.FIRST_VIDEO_RENDERED, () => setGotFirstFrame(true))
-    player.on(Events.LOADED, () => {
+    player.on(Events.LOADED, async () => {
       startedRef.current = true
       readyAtRef.current = Date.now()
       setStatus('ready')
       setStage('')
+      // 续播:仿 EDW 生产写法——先 await seek 定位 demuxer,再起播(不给"从 0 跑再跳"的机会);
+      // await 失败(部分设备 LOADED 瞬间不可 seek)才退到首帧后重试 + 2.5 秒自愈
+      const target = resumeSecRef.current
+      resumeSecRef.current = 0
+      if (target > 0) {
+        const verify = () => {
+          window.setTimeout(() => {
+            const p = playerRef.current
+            if (!p || reloadingRef.current) return
+            if (seekLockRef.current || Date.now() - lastSeekDoneRef.current < 2500) return
+            const nowSec = Number(p.currentTime ?? 0) / 1000
+            if (Math.abs(nowSec - target) > 3) {
+              console.warn(`[resume] 续播未生效(${nowSec.toFixed(1)}s ≠ ${target.toFixed(1)}s),重新 seek`)
+              lastSeekDoneRef.current = Date.now()
+              void p.seek(BigInt(Math.round(target * 1000))).catch(() => {})
+            }
+          }, 2500)
+        }
+        try {
+          await player.seek(BigInt(Math.round(target * 1000)))
+          lastSeekDoneRef.current = Date.now()
+          seekLockRef.current = { target, until: Date.now() + 6000 }
+          setCur(target)
+          verify()
+        } catch {
+          let applied = false
+          const applySeek = () => {
+            if (applied || reloadingRef.current) return
+            applied = true
+            lastSeekDoneRef.current = Date.now()
+            seekLockRef.current = { target, until: Date.now() + 6000 }
+            setCur(target)
+            void player.seek(BigInt(Math.round(target * 1000))).catch(() => {})
+            verify()
+          }
+          player.on(Events.FIRST_VIDEO_RENDERED, () => applySeek())
+          window.setTimeout(applySeek, 4000)
+        }
+      }
       smartPlay()
     })
     player.on(Events.PAUSED, () => { pausedRef.current = true; setPaused(true) })
@@ -753,7 +808,9 @@ export default function PlayerLite() {
         }
 
         if (canDirect) {
-          // 直接重开:不做续播跳转,省去"跳转→重新拉段→预解码"的等待链,起播接近秒播
+          // 续播:历史位置 >10s 才跳转(短观看从头播);实际 seek 在首帧渲染后应用(LOADED 瞬间部分设备会静默失败)
+          const pos = (it.UserData?.PlaybackPositionTicks ?? 0) / 10_000_000
+          resumeSecRef.current = pos > 10 ? pos - 0.75 : 0
           setBadge('直连')
           setSrc({
             // 不带媒体扩展名:避开手机浏览器"媒体嗅探"弹出下载面板(嗅探器按 .mp4/.mkv 后缀抓)
@@ -1151,6 +1208,8 @@ export default function PlayerLite() {
     useMseRef.current = true
     demuxErrCountRef.current = 0
     vDeadReloadCountRef.current = 0
+    const sec = Number(playerRef.current?.currentTime ?? 0) / 1000
+    if (sec > 10) resumeSecRef.current = sec - 0.5
     reportFatal('已切换兼容解码通道(MSE)并重新建立会话: ' + reason)
     setResolveNonce((n) => n + 1)
   }, [])
