@@ -14,10 +14,6 @@ export default defineConfig({
     viteStaticCopy({
       targets: [
         { src: 'node_modules/@libmedia/avplayer/dist/esm/[0-9]*.avplayer.js', dest: 'assets' },
-        // JASSUB(libass wasm)字幕渲染的 worker 与 wasm
-        { src: 'node_modules/jassub/dist/wasm/jassub-worker.wasm', dest: 'jassub' },
-        { src: 'node_modules/jassub/dist/wasm/jassub-worker-modern.wasm', dest: 'jassub' },
-        { src: 'node_modules/jassub/dist/default.woff2', dest: 'jassub' },
       ],
     }),
   ],
