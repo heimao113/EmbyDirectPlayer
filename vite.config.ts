@@ -2,9 +2,11 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
 
-export default defineConfig({
-  // 部署在站点子路径(如 /stream/)时,构建产物必须带此前缀;按自己的部署路径修改
-  base: loadEnv(process.env.NODE_ENV ?? '', process.cwd(), '').VITE_BASE ?? '/stream/',
+export default defineConfig(({ mode }) => {
+  // VITE_BASE 按 mode 读取:默认 /stream/,anime 等独立部署用 .env.[mode] 覆盖(如 VITE_BASE=/)
+  const env = loadEnv(mode, process.cwd(), '')
+  return {
+  base: env.VITE_BASE ?? '/stream/',
   plugins: [
     react(),
     // libmedia avplayer 的 webpack 分块(163.avplayer.js 等)在运行时按
@@ -22,4 +24,5 @@ export default defineConfig({
   optimizeDeps: { exclude: ['@libmedia/avplayer'] },
   server: { port: 5173 },
   build: { target: 'es2022' },
+  }
 })

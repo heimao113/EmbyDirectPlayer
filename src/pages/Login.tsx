@@ -1,14 +1,16 @@
 import { useState } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { useApp } from '../state'
-import { REGISTER_URL, SAME_ORIGIN_ONLY, SERVER_PLACEHOLDER, APP_NAME } from '../config'
+import { REGISTER_URL, SAME_ORIGIN_ONLY, SERVER_PLACEHOLDER, DEFAULT_SERVER, APP_NAME } from '../config'
 
 export default function Login() {
   const { auth, api, signIn } = useApp()
   const navigate = useNavigate()
   // 服务器地址:同域模式固定当前站点;通用模式显示输入框(记忆上次填写)
   const [server, setServer] = useState(() =>
-    SAME_ORIGIN_ONLY ? location.origin : localStorage.getItem('emby-web-player/lastServer') ?? '',
+    SAME_ORIGIN_ONLY
+      ? location.origin
+      : localStorage.getItem('emby-web-player/lastServer') ?? DEFAULT_SERVER,
   )
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')

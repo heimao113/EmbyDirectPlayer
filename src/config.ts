@@ -20,3 +20,6 @@ export const SAME_ORIGIN_ONLY: boolean = import.meta.env.VITE_SAME_ORIGIN_ONLY =
 
 /** 登录页服务器地址占位符 */
 export const SERVER_PLACEHOLDER: string = import.meta.env.VITE_SERVER_PLACEHOLDER ?? 'https://your-emby.example.com'
+
+/** 登录页预填的默认服务器地址(多线路部署时方便用户,留空不预填) */
+export const DEFAULT_SERVER: string = import.meta.env.VITE_DEFAULT_SERVER ?? ''
