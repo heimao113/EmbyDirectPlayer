@@ -27,7 +27,7 @@ export function saveAuth(info: AuthInfo | null) {
 
 /** UUID 生成:crypto.randomUUID 仅存在于安全上下文(HTTPS/localhost),
  *  HTTP 部署的实例(如局域网自用)回退到随机 v4 格式生成 */
-function randomUUID(): string {
+export function randomUUID(): string {
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       return crypto.randomUUID()

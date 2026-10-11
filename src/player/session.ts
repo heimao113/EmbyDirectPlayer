@@ -2,6 +2,7 @@
  * 播放会话(uhd 式):详情页选好版本/线路后生成 UUID 会话,
  * 播放页按会话播放。存 sessionStorage,6 小时过期。
  */
+import { randomUUID } from '../api/emby'
 export interface PlaySession {
   itemId: string
   /** direct=原画直连;transcode=服务器转码 */
@@ -30,7 +31,7 @@ export function createPlaySession(sess: Omit<PlaySession, 'created'>): string {
       }
     }
   }
-  const id = crypto.randomUUID()
+  const id = randomUUID()
   sessionStorage.setItem(PREFIX + id, JSON.stringify({ ...sess, created: now }))
   return id
 }
