@@ -98,13 +98,14 @@ wget -qO /tmp/imgrel.tar.gz "https://github.com/heimao113/EmbyDirectPlayer/archi
   && tar -xzf /tmp/imgrel.tar.gz -C /tmp/imgrel \
   && sudo docker load -i /tmp/imgrel/EmbyDirectPlayer-image-release/embydirectplayer-image.tar.gz \
   && sudo docker run -d --name emby-player --restart unless-stopped \
-       -p 0.0.0.0:8891:80 -p 0.0.0.0:8892:443 \
+       -p 0.0.0.0:8892:443 \
        ghcr.io/heimao113/embydirectplayer:latest
 ```
 
 - 下载最新镜像 → `docker load` 载入 → 启动,一条命令完成
-- 单入口:**8443(HTTPS)**,访问时地址栏务必带 `https://`(自签证书,首次接受一次警告)
-- 端口仅绑定 IPv4;外部端口(8891/8892)可自行修改
+- 单入口:**8892(HTTPS)**,访问时地址栏务必带 `https://`(自签证书,首次接受一次警告)
+- 端口仅绑定 IPv4;外部端口(8892)可自行修改
+- 如需 HTTP 备用入口,可在运行参数中追加 `-p 0.0.0.0:8891:80`
 
 以后更新:重跑同一条命令(重新下载新镜像并重启容器)。
 
