@@ -1370,6 +1370,7 @@ export default function PlayerLite() {
         vMbps: vMbps.toFixed(1),
         aMbps: (aMbps * 1000).toFixed(0),
         pipeline: isMSE ? 'MSE' : 'WASM',
+        coi: typeof crossOriginIsolated !== 'undefined' ? (crossOriginIsolated ? '是' : '否') : '—',
         dropped: Number(st?.videoFrameDropCount ?? 0),
         decodeLabel: isMSE
           ? '浏览器解码'
@@ -1666,6 +1667,7 @@ export default function PlayerLite() {
               <div className="ui-diag-v strong">{diag.vCodec} · {diag.decodeLabel}{diag.pipeline === 'WASM' ? ` · ${diag.fps.toFixed(2)}fps` : ''}</div>
               <div className="ui-diag-v dim">{diag.width}×{diag.height}{diag.height >= 2160 ? ' 4K' : diag.height >= 1080 ? ' 1080P' : diag.height > 0 ? ` ${diag.height}P` : ''}</div>
               <div className="ui-diag-v dim">音频 {diag.aCodec}{diag.aCh ? ` ${diag.aCh}ch` : ''} · WASM 软解</div>
+              <div className="ui-diag-v dim">跨域隔离 {diag.coi}(否 = 单线程软解,HTTP 访问时正常)
               <div className="ui-diag-sec">渲染</div>
               <div className="ui-diag-v">{diag.pipeline === 'MSE' ? '播放器 MSE 画面' : '播放器自渲染画面'}</div>
               <div className="ui-diag-sec">显示</div>
