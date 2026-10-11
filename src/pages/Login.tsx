@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { useApp } from '../state'
-import { REGISTER_URL } from '../config'
+import { REGISTER_URL, SAME_ORIGIN_ONLY, SERVER_PLACEHOLDER, APP_NAME } from '../config'
 
 export default function Login() {
   const { auth, api, signIn } = useApp()
   const navigate = useNavigate()
-  // 服务器地址:同域部署默认当前站点;保存过其他地址则优先(隐藏输入框,高级场景可改 localStorage)
-  const [server] = useState(() => localStorage.getItem('emby-web-player/lastServer') ?? location.origin)
+  // 服务器地址:同域模式固定当前站点;通用模式显示输入框(记忆上次填写)
+  const [server, setServer] = useState(() =>
+    SAME_ORIGIN_ONLY ? location.origin : localStorage.getItem('emby-web-player/lastServer') ?? '',
+  )
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -38,10 +40,24 @@ export default function Login() {
       <div className="login-layout">
         <div className="login-hero">
           <div className="login-brand">
-            <img src="/stream/brand-cat.png" alt="Emby Player" className="login-brand-img" />
+            <img src="/stream/brand-cat.png" alt={APP_NAME} className="login-brand-img" />
           </div>
         </div>
         <form className="login-card" onSubmit={submit}>
+          {!SAME_ORIGIN_ONLY && (
+            <div className="lc-field">
+              <label className="lc-label" htmlFor="lc-server">Emby 服务器地址</label>
+              <input
+                id="lc-server"
+                className="lc-input"
+                value={server}
+                onChange={(e) => setServer(e.target.value)}
+                placeholder={SERVER_PLACEHOLDER}
+                autoComplete="url"
+                inputMode="url"
+              />
+            </div>
+          )}
           <div className="lc-field">
             <label className="lc-label" htmlFor="lc-user">用户名</label>
             <input
@@ -64,15 +80,17 @@ export default function Login() {
             />
           </div>
           {error && <div className="lc-error">{error}</div>}
-          <button className="lc-submit" disabled={busy || !username || !password}>
+          <button className="lc-submit" disabled={busy || !username || !password || (!SAME_ORIGIN_ONLY && !server)}>
             {busy ? '登录中…' : '登录'}
           </button>
-          <div className="lc-register">
-            还没有账号?{' '}
-            <a className="lc-link lc-link-strong" href={REGISTER_URL} target="_blank" rel="noreferrer">
-              立即注册
-            </a>
-          </div>
+          {REGISTER_URL && (
+            <div className="lc-register">
+              还没有账号?{' '}
+              <a className="lc-link lc-link-strong" href={REGISTER_URL} target="_blank" rel="noreferrer">
+                立即注册
+              </a>
+            </div>
+          )}
         </form>
       </div>
     </div>

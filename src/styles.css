@@ -45,7 +45,7 @@ input {
   position: sticky; top: 0; z-index: 50;
 }
 .logo { display: flex; align-items: center; cursor: pointer; user-select: none; white-space: nowrap; height: 48px; }
-/* GPT 版 heimao 银字黑猫 logo:黑底用 screen 混合融进深色顶栏 */
+/* 站点 logo:黑底用 screen 混合融进深色顶栏 */
 .logo-img {
   height: 46px;
   display: block;
