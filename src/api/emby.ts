@@ -284,6 +284,7 @@ export class EmbyApi {
     deviceProfile: unknown,
     startTimeTicks = 0,
     forceTranscode = false,
+    mediaSourceId?: string,
   ): Promise<PlaybackInfoResponse> {
     const uid = this.mustAuth().userId
     return this.request(`/emby/Items/${itemId}/PlaybackInfo`, {
@@ -294,6 +295,7 @@ export class EmbyApi {
         IsPlayback: true,
         AutoOpenLiveStream: true,
         MaxStreamingBitrate: 140000000,
+        MediaSourceId: mediaSourceId,
       },
       body: {
         DeviceProfile: deviceProfile,

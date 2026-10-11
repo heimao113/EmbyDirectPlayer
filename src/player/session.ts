@@ -8,6 +8,8 @@ export interface PlaySession {
   mode: 'direct' | 'transcode'
   /** 备用反代线路完整地址;不填走主站 */
   srv?: string
+  /** 选定的媒体源(版本)Id;不填用 PlaybackInfo 默认 */
+  msId?: string
   created: number
 }
 

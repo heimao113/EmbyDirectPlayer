@@ -168,10 +168,10 @@ export default function PlayerLite() {
 
   // 备用线路:详情页"备用线路"按钮把反代地址写进播放会话,这里克隆 api
   // 让播放链路所有请求(PlaybackInfo/媒体流/字幕/进度)都走该反代
-  const viaMirror = useMemo(() => {
+  const { viaMirror, sessionMsId } = useMemo(() => {
     const sid = searchParams.get('session')
     const sess = sid ? loadPlaySession(sid) : null
-    return sess?.srv ?? ''
+    return { viaMirror: sess?.srv ?? '', sessionMsId: sess?.msId ?? '' }
   }, [searchParams])
   const api = useMemo(
     () => (viaMirror ? sharedApi.withServer(viaMirror) : sharedApi),
@@ -775,9 +775,12 @@ export default function PlayerLite() {
           navigate(`/item/${it.Id}`, { replace: true })
           return
         }
-        const info = await api.playbackInfo(itemId, profile)
+        const info = await api.playbackInfo(itemId, profile, 0, false, sessionMsId || undefined)
         if (cancelled) return
         playSessionRef.current = info.PlaySessionId
+        // 选定版本:会话指定 msId 优先,否则默认第一个
+        const chosen = (info.MediaSources ?? []).find((m) => m.Id === sessionMsId) ?? info.MediaSources?.[0]
+        if (chosen) msRef.current = chosen
         const ms: MediaSource | undefined = info.MediaSources?.[0]
         if (!ms) {
           setStatus('error')
@@ -843,7 +846,7 @@ export default function PlayerLite() {
     return () => {
       cancelled = true
     }
-  }, [api, itemId, navigate, profile, resolveNonce])
+  }, [api, itemId, navigate, profile, resolveNonce, sessionMsId])
 
   // ---------- 换源加载(官方 LoadOptions) ----------
   useEffect(() => {

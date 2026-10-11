@@ -1,10 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useApp } from '../state'
-import { createPlaySession } from '../player/session'
-import { buildDeviceProfile, detectAc3Support } from '../player/deviceProfile'
-import { normalizeServer } from '../api/emby'
-import { MIRROR_SERVER } from '../config'
+import PlayDialog from './PlayDialog'
 import type { BaseItem } from '../api/types'
 
 function fmtTicks(ticks?: number): string {
@@ -25,22 +22,17 @@ export default function Detail() {
   const [seasonId, setSeasonId] = useState<string | null>(null)
   const [episodes, setEpisodes] = useState<BaseItem[]>([])
   const [asc, setAsc] = useState(true)
+  const [playDialog, setPlayDialog] = useState<BaseItem | null>(null)
   const [error, setError] = useState('')
 
-  // 直接开播(去掉选版本弹窗):剧集解析第一集,srv 传入备用反代线路
-  const startPlay = async (srv?: string) => {
-    if (!item) return
-    let target = item
-    if (item.Type === 'Series') {
-      const s1 = seasons.find((s) => s.IndexNumber === 1) ?? seasons[0]
-      if (!s1) return
-      const eps = await api.episodes(item.Id, s1.Id).catch(() => [])
-      const first = eps.find((e) => !e.UserData?.Played) ?? eps[0]
-      if (!first) return
-      target = first
-    }
-    const sid = createPlaySession({ itemId: target.Id, mode: 'direct', srv: srv ? normalizeServer(srv) : undefined })
-    navigate(`/play/${target.Id}?session=${sid}`)
+  // 选集在外面完成:主按钮/选集行都打开播放确认弹窗(版本/线路/外部播放器)
+  const openPlayDialog = async (): Promise<BaseItem | null> => {
+    if (!item) return null
+    if (item.Type !== 'Series') return item
+    const s1 = seasons.find((se) => se.IndexNumber === 1) ?? seasons[0]
+    if (!s1) return null
+    const eps = await api.episodes(item.Id, s1.Id).catch(() => [])
+    return eps.find((e) => !e.UserData?.Played) ?? eps[0] ?? null
   }
   const playLabel = item
     ? item.Type === 'Series'
@@ -121,20 +113,17 @@ export default function Detail() {
             {(isMovie || item.Type === 'Episode' || item.Type === 'Video' || item.Type === 'Series') && (
               <div className="detail-actions-wrap">
                 <div className="detail-actions">
-                  <button className="cta-primary" onClick={() => { void startPlay() }}>
+                  <button className="cta-primary" onClick={() => { void openPlayDialog().then((t) => t && setPlayDialog(t)) }}>
                     ▶ {playLabel}
                   </button>
                   <button className="cta-ghost">♡ 加入收藏</button>
                 </div>
-                {MIRROR_SERVER && (
-                  <button className="cta-line2" onClick={() => { void startPlay(MIRROR_SERVER) }} title={`经 ${MIRROR_SERVER} 反代播放`}>
-                    ⇄ {playLabel} · 备用线路
-                  </button>
-                )}
               </div>
             )}
           </div>
         </div>
+
+        {playDialog && <PlayDialog item={playDialog} onClose={() => setPlayDialog(null)} />}
 
         {item.Type === 'Series' && (
           <div className="episodes">
@@ -157,7 +146,7 @@ export default function Detail() {
                 const epPos = ep.UserData?.PlaybackPositionTicks ?? 0
                 const pct = ep.RunTimeTicks ? Math.min(100, (epPos / ep.RunTimeTicks) * 100) : 0
                 return (
-                  <div key={ep.Id} className="episode-row" onClick={() => navigate(`/play/${ep.Id}`)}>
+                  <div key={ep.Id} className="episode-row" onClick={() => setPlayDialog(ep)}>
                     {ep.ImageTags?.Primary && (
                       <img className="ep-thumb" src={api.imageUrl(ep.Id, 'Primary', 320)} loading="lazy" alt="" />
                     )}
