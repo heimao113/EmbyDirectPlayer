@@ -485,10 +485,16 @@ export default function PlayerLite() {
         return pool[0]
       }) as never,
       enableWorker: globalThis.crossOriginIsolated === true,
-      // 官方参数调优(参照 libmedia master 源码默认值):
-      // preLoadTime 默认 4s(内核预解码满 4s 帧才出画)——续播跳转/弱设备都要白等解码,
-      // 统一降到 2s:出画时间减半,起播缓冲 2s 对点播足够
-      preLoadTime: 2,
+      // 参照 Emby Direct Web 生产配置(libmedia 补丁文档 licenses/libmedia-patches.md):
+      // - enableAudioWorklet: false → 走内核非 Worklet 音频输出(弱设备音频卡顿/挂起的规避路径)
+      // - enableWebGPU: false → 渲染兼容(不支持的内核上 WebGPU 尝试是纯浪费)
+      // - enableHardware/enableWebCodecs → wasm 管线内可用 WebCodecs 硬解
+      enableWebGPU: false,
+      enableAudioWorklet: false,
+      enableHardware: true,
+      enableWebCodecs: true,
+      // preLoadTime 1s:出画最快,生产验证过(EDW 同款)
+      preLoadTime: 1,
       // audioWorkletBufferLength 默认桌面 10/移动 20——官方注释:通信延迟大会音频卡顿,可调大。移动端提到 40
       audioWorkletBufferLength: coarsePointerRef.current ? 40 : 10,
       // 规格 §6.1 强制 wasm 软解:不用 MSE 通道。
