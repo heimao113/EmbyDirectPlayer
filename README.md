@@ -90,18 +90,25 @@ LOADED 事件 → 续播定位(超出片长自动回 0)→ play
 curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash
 ```
 
-Docker 一键部署(装好 Docker 的服务器):
+Docker 一键部署(已装 Docker 的服务器,纯镜像加载,无需 Node/源码):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash -s -- --docker
+wget -qO /tmp/imgrel.tar.gz "https://github.com/heimao113/EmbyDirectPlayer/archive/refs/heads/image-release.tar.gz" \
+  && mkdir -p /tmp/imgrel \
+  && tar -xzf /tmp/imgrel.tar.gz -C /tmp/imgrel \
+  && sudo docker load -i /tmp/imgrel/EmbyDirectPlayer-image-release/embydirectplayer-image.tar.gz \
+  && sudo docker run -d --name emby-player --restart unless-stopped \
+       -p 0.0.0.0:8891:80 -p 0.0.0.0:8892:443 \
+       ghcr.io/heimao113/embydirectplayer:latest
 ```
 
-自动安装 Docker(如缺)→ 拉取源码 → 构建镜像 → 启动。**单入口:8443(HTTPS)**,访问时地址栏务必带 `https://`。
+- 下载最新镜像 → `docker load` 载入 → 启动,一条命令完成
+- 单入口:**8443(HTTPS)**,访问时地址栏务必带 `https://`(自签证书,首次接受一次警告)
+- 端口仅绑定 IPv4;外部端口(8891/8892)可自行修改
 
-脚本自动完成:安装/检测 nginx → 下载最新构建 → 生成站点配置(SPA 回退 + COOP/COEP + 缓存)→ 重载。
-完成后访问 `http://服务器IP`,填入你的 Emby 服务器地址与账号即可。
+以后更新:重跑同一条命令(重新下载新镜像并重启容器)。
 
-绑定域名 + 自动 HTTPS:
+绑定域名 + 自动 HTTPS(可选,nginx 方式部署的才需要):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash -s -- --domain player.example.com
