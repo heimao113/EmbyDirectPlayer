@@ -513,8 +513,9 @@ export default function PlayerLite() {
       enableWebCodecs: true,
       // preLoadTime 1s:出画最快,生产验证过(EDW 同款)
       preLoadTime: 1,
-      // audioWorkletBufferLength 默认桌面 10/移动 20——官方注释:通信延迟大会音频卡顿,可调大。移动端提到 40
-      audioWorkletBufferLength: coarsePointerRef.current ? 40 : 10,
+      // audioWorkletBufferLength 默认桌面 10/移动 20——官方注释:通信延迟大会音频卡顿,可调大。
+      // 双端统一 40:给弱设备/远程线路足够的音频缓冲,消除欠载爆音
+      audioWorkletBufferLength: 40,
       // 规格 §6.1 强制 wasm 软解:不用 MSE 通道。
       // 弱内核(部分安卓浏览器)的 MSE worker 会被系统掐死,残留 postMessage 调用直接崩;
       // wasm + canvas + WebAudio 全程自渲染,状态自洽,移动端确定性最好
