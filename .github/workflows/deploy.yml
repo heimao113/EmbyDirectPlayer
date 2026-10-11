@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - uses: actions/checkout@v4
@@ -75,7 +75,9 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/embydirectplayer:latest
       - name: 导出镜像 tar.gz(国内服务器 docker load 用)
         run: |
+          set -eo pipefail
           docker save ghcr.io/${{ github.repository_owner }}/embydirectplayer:latest | gzip > embydirectplayer-image.tar.gz
+          [[ -s embydirectplayer-image.tar.gz ]] || { echo "::error::镜像导出为空"; exit 1; }
           mkdir -p image-release
           mv embydirectplayer-image.tar.gz image-release/
           cp -r dist image-release/dist
