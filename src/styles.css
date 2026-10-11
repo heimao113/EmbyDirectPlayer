@@ -1792,3 +1792,17 @@ canvas.JASSUB { pointer-events: none !important; }
 }
 .pd-ext-btn b { display: block; font-size: 13.5px; }
 .pd-ext-btn small { color: var(--text-dim); font-size: 11px; }
+
+/* ===== 登录页连接测试 ===== */
+.lc-server-row { display: flex; gap: 8px; align-items: stretch; }
+.lc-server-row .lc-input { flex: 1; }
+.lc-test-btn {
+  flex-shrink: 0; padding: 0 14px; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.15);
+  color: var(--text); font-size: 12.5px; cursor: pointer;
+}
+.lc-test-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.lc-test-btn:disabled { opacity: 0.5; cursor: default; }
+.lc-test-result { margin-top: 6px; font-size: 12px; line-height: 1.5; }
+.lc-test-result.ok { color: #6ee7a8; }
+.lc-test-result.bad { color: #ff9d9d; }
