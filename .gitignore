@@ -4,9 +4,12 @@
 *.local
 .env.*
 .env.anime
+brand-local/
 dist
 node_modules
+public/brand/favicon.svg
+public/brand/login-brand.png
+public/brand/logo.png
 tools/
 交接文档.md
 评审-GPT.md
-brand-local/
