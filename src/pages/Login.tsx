@@ -42,7 +42,7 @@ export default function Login() {
       <div className="login-layout">
         <div className="login-hero">
           <div className="login-brand">
-            <img src={`${import.meta.env.BASE_URL}brand-cat.png`} alt={APP_NAME} className="login-brand-img" />
+            <img src={`${import.meta.env.BASE_URL}brand/login-brand.svg`} alt={APP_NAME} className="login-brand-img" />
           </div>
         </div>
         <form className="login-card" onSubmit={submit}>
