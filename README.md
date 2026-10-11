@@ -1,4 +1,4 @@
-# Emby Player — Emby 直连播放器
+# Emby 直连播放器
 
 一个纯前端的 Emby 第三方 Web 播放器。核心目标:**服务器零转码、浏览器原画直连**——
 播放时源文件原样输出(`stream.mkv?Static=true`),视频解码全部发生在浏览器端,
