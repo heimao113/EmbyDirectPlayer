@@ -25,10 +25,24 @@ export function saveAuth(info: AuthInfo | null) {
   else localStorage.removeItem(AUTH_KEY)
 }
 
+/** UUID 生成:crypto.randomUUID 仅存在于安全上下文(HTTPS/localhost),
+ *  HTTP 部署的实例(如局域网自用)回退到随机 v4 格式生成 */
+function randomUUID(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID()
+    }
+  } catch { /* ignore */ }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16)
+  })
+}
+
 function getOrCreateDeviceId(): string {
   let id = localStorage.getItem(DEVICE_KEY)
   if (!id) {
-    id = crypto.randomUUID()
+    id = randomUUID()
     localStorage.setItem(DEVICE_KEY, id)
   }
   return id
