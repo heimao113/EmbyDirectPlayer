@@ -5,5 +5,6 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: emby-web-player
     ports:
-      - '8443:443'
+      # 显式绑定 IPv4(0.0.0.0),不在 v6 上部署任何监听
+      - '0.0.0.0:8443:443'
     restart: unless-stopped

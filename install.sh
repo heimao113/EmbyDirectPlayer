@@ -116,8 +116,8 @@ done
 [[ -z "$CONF" ]] && CONF="/etc/nginx/conf.d/emby-player.conf"
 
 SERVER_BLOCK="server {
-    listen $PORT;
-    listen ${SSL_PORT} ssl;
+    listen 0.0.0.0:$PORT;
+    listen 0.0.0.0:${SSL_PORT} ssl;
     ssl_certificate /etc/nginx/ssl/emby-player.crt;
     ssl_certificate_key /etc/nginx/ssl/emby-player.key;
     root $WEB_ROOT;

@@ -145,7 +145,8 @@ docker compose -f deploy/docker-compose.yml up -d --build   # 80(HTTP)+ 8443(HTT
 ```
 
 内置 nginx 已配好 SPA 回退、COOP/COEP、静态资源缓存策略,无需宿主机任何配置。
-- `https://服务器IP:8443` — **唯一入口(HTTPS)**:多线程软解解锁,弱设备播放更流畅(自签证书,浏览器警告一次即可;地址栏务必带 https://)
+- 端口仅绑定 **IPv4**(0.0.0.0,不在 v6 上部署任何监听)
+- `https://服务器IPv4:8443` — **唯一入口(HTTPS)**:多线程软解解锁,弱设备播放更流畅(自签证书,浏览器警告一次即可;地址栏务必带 https://)
 
 部署后访问 `https://你的域名/stream/`,填入你的 Emby 服务器地址与账号登录即可。
 
