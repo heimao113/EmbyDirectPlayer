@@ -675,8 +675,6 @@ export default function PlayerLite() {
       try {
         const nowMs = Date.now()
         const nowSec = Number(player.currentTime ?? 0) / 1000
-        // 元数据未就绪时内核可能回报 NaN,灌进 cur 状态会让后续 seek 变成 BigInt(NaN) 直接抛错
-        if (!Number.isFinite(nowSec)) return
         const lock = seekLockRef.current
         if (lock) {
           if (Math.abs(nowSec - lock.target) <= 2.5 || nowMs > lock.until) seekLockRef.current = null
@@ -1099,7 +1097,6 @@ export default function PlayerLite() {
   const seekCoalesceRef = useRef<{ at: number; timer?: number }>({ at: 0 })
   const lastSeekDoneRef = useRef(0)
   const commitSeek = useCallback((targetSec: number) => {
-    if (!Number.isFinite(targetSec)) return
     const target = Math.max(0, Math.min(targetSec, dur || targetSec))
     seekLockRef.current = { target, until: Date.now() + 6000 }
     setCur(target)
