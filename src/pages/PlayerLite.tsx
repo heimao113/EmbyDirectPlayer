@@ -291,6 +291,7 @@ export default function PlayerLite() {
     pipeline: 'MSE' | 'WASM'
     dropped: number
     decodeLabel: string
+    coi: string
   } | null>(null)
   // 进度条拖动状态:拖动中显示预览位置,提交后锁定直到播放追上(不回跳)
   const [seekDragging, setSeekDragging] = useState(false)
