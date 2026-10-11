@@ -485,12 +485,12 @@ export default function PlayerLite() {
         return pool[0]
       }) as never,
       enableWorker: globalThis.crossOriginIsolated === true,
-      // 参照 Emby Direct Web 生产配置(libmedia 补丁文档 licenses/libmedia-patches.md):
-      // - enableAudioWorklet: false → 走内核非 Worklet 音频输出(弱设备音频卡顿/挂起的规避路径)
+      // 参照 Emby Direct Web 生产配置 + 实测回退:
       // - enableWebGPU: false → 渲染兼容(不支持的内核上 WebGPU 尝试是纯浪费)
       // - enableHardware/enableWebCodecs → wasm 管线内可用 WebCodecs 硬解
+      // - enableAudioWorklet 保持默认开启:实测关闭后非 Worklet 输出路径出电流声(爆音),
+      //   音频卡顿改用 audioWorkletBufferLength 调大缓解
       enableWebGPU: false,
-      enableAudioWorklet: false,
       enableHardware: true,
       enableWebCodecs: true,
       // preLoadTime 1s:出画最快,生产验证过(EDW 同款)
