@@ -40,6 +40,17 @@ rm -rf "$WEB_ROOT"/*
 tar -xzf /tmp/emby-player.tar.gz -C "$WEB_ROOT" --strip-components=1
 
 echo "==> 3/5 生成站点配置(SPA 回退 + COOP/COEP + 缓存)"
+# 端口探测:80 被占用则自动换空闲端口
+PORT=80
+for P in 80 8080 8880 8081; do
+  if (exec 3<>/dev/tcp/127.0.0.1/$P) 2>/dev/null; then
+    exec 3>&- 3<&- || true
+    continue
+  fi
+  PORT=$P
+  break
+done
+[[ "$PORT" != "80" ]] && echo "80 端口被占用,自动改用 $PORT"
 CONF=""
 for D in /etc/nginx/conf.d /etc/nginx/sites-available; do
   [[ -d "$D" ]] && CONF="$D/emby-player.conf" && break
@@ -47,7 +58,7 @@ done
 [[ -z "$CONF" ]] && CONF="/etc/nginx/conf.d/emby-player.conf"
 
 SERVER_BLOCK="server {
-    listen 80;
+    listen $PORT;
     root $WEB_ROOT;
     index index.html;
     location / { try_files \$uri \$uri/ /index.html; }
@@ -78,10 +89,11 @@ fi
 
 echo "==> 5/5 校验并重载"
 nginx -t
-systemctl reload nginx || systemctl restart nginx
+systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || (systemctl enable --now nginx && sleep 1)
 
 IP=$(curl -fsSL -m 5 https://ifconfig.me 2>/dev/null || hostname -I | awk '{print $1}')
 URL="http://${IP}"
+[[ "$PORT" != "80" ]] && URL="${URL}:${PORT}"
 [[ -n "$DOMAIN" ]] && URL="https://$DOMAIN"
 echo
 echo "✅ 安装完成: $URL"
