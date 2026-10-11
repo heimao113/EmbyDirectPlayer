@@ -632,23 +632,12 @@ export default function PlayerLite() {
       const target = resumeSecRef.current
       resumeSecRef.current = 0
       if (target > 0) {
-        // 等 demuxer 解析出时长再定位:MKV 头未就绪时内核内部 seek 计算会得出 NaN,
-        // 抛 RangeError(BigInt(NaN))且该次加载的时长永远停在 0(竞态,实测约 1/3 概率)
-        let metaReady = false
-        for (let i = 0; i < 40 && !metaReady; i++) {
-          try { metaReady = Number(player.getDuration?.() ?? 0n) > 0n } catch { metaReady = false }
-          if (!metaReady) await new Promise((r) => setTimeout(r, 100))
-        }
         const verify = () => {
           window.setTimeout(() => {
             const p = playerRef.current
             if (!p || reloadingRef.current) return
             if (seekLockRef.current || Date.now() - lastSeekDoneRef.current < 2500) return
-            let dOK = false
-            try { dOK = Number(p.getDuration?.() ?? 0n) > 0n } catch { /* ignore */ }
-            if (!dOK) return
             const nowSec = Number(p.currentTime ?? 0) / 1000
-            if (!Number.isFinite(nowSec)) return
             if (Math.abs(nowSec - target) > 3) {
               console.warn(`[resume] 续播未生效(${nowSec.toFixed(1)}s ≠ ${target.toFixed(1)}s),重新 seek`)
               lastSeekDoneRef.current = Date.now()
@@ -1040,26 +1029,17 @@ export default function PlayerLite() {
       await player.load(srcRef.current.url, { ext: srcRef.current.ext } as never)
       await attachSubtitles()
       if (atSec > 0) {
-        // 同 LOADED:时长元数据就绪前 seek 会打进 NaN,先等就绪(最多 4 秒)
-        let metaReady = false
-        for (let i = 0; i < 40 && !metaReady; i++) {
-          try { metaReady = Number(player.getDuration?.() ?? 0n) > 0n } catch { metaReady = false }
-          if (!metaReady) await new Promise((r) => setTimeout(r, 100))
-        }
-        if (metaReady) {
-          void player.seek(BigInt(Math.round(atSec * 1000))).catch(() => {})
-          // 软重载后的 seek 同样校验一次(MSE 升级后的重协商窗口可能吞掉首次 seek)
-          window.setTimeout(() => {
-            const p = playerRef.current
-            if (!p || reloadingRef.current) return
-            const nowSec = Number(p.currentTime ?? 0) / 1000
-            if (!Number.isFinite(nowSec)) return
-            if (Math.abs(nowSec - atSec) > 3) {
-              console.warn(`[reload] 恢复位置未生效(${nowSec.toFixed(1)}s ≠ ${atSec.toFixed(1)}s),重新 seek`)
-              void p.seek(BigInt(Math.round(atSec * 1000))).catch(() => {})
-            }
-          }, 2500)
-        }
+        void player.seek(BigInt(Math.round(atSec * 1000))).catch(() => {})
+        // 软重载后的 seek 同样校验一次(MSE 升级后的重协商窗口可能吞掉首次 seek)
+        window.setTimeout(() => {
+          const p = playerRef.current
+          if (!p || reloadingRef.current) return
+          const nowSec = Number(p.currentTime ?? 0) / 1000
+          if (Math.abs(nowSec - atSec) > 3) {
+            console.warn(`[reload] 恢复位置未生效(${nowSec.toFixed(1)}s ≠ ${atSec.toFixed(1)}s),重新 seek`)
+            void p.seek(BigInt(Math.round(atSec * 1000))).catch(() => {})
+          }
+        }, 2500)
       }
       smartPlay()
     } catch { /* 失败则等下个周期再试 */ } finally {
