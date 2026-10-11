@@ -19,7 +19,10 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      # CI 构建面向“独立域名/IP 根路径部署”,base 用 /
       - run: npm run build
+        env:
+          VITE_BASE: /
       - name: 打包 dist
         run: |
           cd dist

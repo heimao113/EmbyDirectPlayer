@@ -70,9 +70,16 @@ SERVER_BLOCK="server {
     listen $PORT;
     root $WEB_ROOT;
     index index.html;
-    location / { try_files \$uri \$uri/ /index.html; }
-    location /assets/ { add_header Cache-Control \"public, max-age=31536000, immutable\"; }
-    location = /index.html { add_header Cache-Control \"no-cache\"; }
+    location /assets/ {
+        try_files \$uri =404;
+        add_header Cache-Control \"public, max-age=31536000, immutable\";
+    }
+    location / {
+        try_files \$uri \$uri/ /index.html;
+    }
+    location = /index.html {
+        add_header Cache-Control \"no-cache\";
+    }
     add_header Cross-Origin-Opener-Policy same-origin always;
     add_header Cross-Origin-Embedder-Policy credentialless always;
 }"
