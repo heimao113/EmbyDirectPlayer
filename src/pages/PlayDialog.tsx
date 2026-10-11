@@ -81,12 +81,6 @@ export default function PlayDialog({ item, onClose }: { item: BaseItem; onClose:
     navigate(`/play/${item.Id}?session=${sid}`)
   }
 
-  const directUrl = ms
-    ? api.mediaUrl(`/emby/Videos/${item.Id}/stream.${ms.Container || 'mkv'}`, {
-        Static: 'true',
-        MediaSourceId: ms.Id,
-      })
-    : ''
 
   const isEpisode = item.Type === 'Episode'
   const sub = [
@@ -172,25 +166,7 @@ export default function PlayDialog({ item, onClose }: { item: BaseItem; onClose:
             ▶ 开始播放{sources.length > 0 ? ` · ${versionName}` : ''}
           </button>
 
-          <div className="pd-label-row">
-            <span className="pd-label">外部播放器</span>
-          </div>
-          <div className="pd-ext">
-            <a className="pd-ext-btn" href={`potplayer://${directUrl}`} title="需本机已安装 PotPlayer">
-              <span className="pd-ext-ico">↗</span>
-              <span>
-                <b>PotPlayer</b>
-                <small>不同步进度</small>
-              </span>
-            </a>
-            <a className="pd-ext-btn" href={`mpv://${directUrl}`} title="需本机已安装 mpv">
-              <span className="pd-ext-ico">↗</span>
-              <span>
-                <b>mpv</b>
-                <small>不同步进度</small>
-              </span>
-            </a>
-          </div>
+
         </div>
       </div>
     </div>
