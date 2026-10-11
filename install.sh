@@ -16,6 +16,7 @@ while [[ $# -gt 0 ]]; do
     --domain=*) DOMAIN="${1#*=}"; shift ;;
     --port) PORT="$2"; shift 2 ;;
     --port=*) PORT="${1#*=}"; shift ;;
+    --uninstall) MODE="uninstall"; shift ;;
     *) echo "未知参数: $1"; exit 1 ;;
   esac
   shift || true
@@ -42,6 +43,19 @@ rm -rf "$WEB_ROOT"/*
 tar -xzf /tmp/emby-player.tar.gz -C "$WEB_ROOT" --strip-components=1
 
 echo "==> 3/5 生成站点配置(SPA 回退 + COOP/COEP + 缓存)"
+# 卸载模式:移除网页文件与站点配置(nginx 本体保留)
+if [[ "${MODE:-install}" == "uninstall" ]]; then
+  echo "==> 卸载 Emby 直连播放器"
+  rm -rf /var/www/emby-player
+  rm -f /etc/nginx/conf.d/emby-player.conf
+  if nginx -t 2>/dev/null; then
+    systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
+  fi
+  echo "✅ 已卸载(网页文件与站点配置已移除;nginx 本体保留)"
+  echo "   如 nginx 也不再需要: apt remove --purge nginx && apt autoremove"
+  exit 0
+fi
+
 # 端口探测:按候选顺序找第一个空闲端口;可用 --port 手动指定
 if [[ -z "${PORT:-}" ]]; then
   for P in 80 8080 8880 8081 9800 18080; do

@@ -101,6 +101,24 @@ curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | s
 
 以后更新:重跑同一条命令即可拉取最新构建。
 
+### 卸载
+
+Linux(一键安装版):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/heimao113/EMBY-/main/install.sh | sudo bash -s -- --uninstall
+```
+
+移除网页文件与站点配置(nginx 本体保留);如 nginx 也不再需要:`apt remove --purge nginx && apt autoremove`。
+
+Docker 版:
+
+```bash
+docker compose -f deploy/docker-compose.yml down --rmi local
+```
+
+移除容器与本地构建的镜像(网页文件在容器内,随容器删除)。
+
 ### 方式二:从源码运行
 
 ```bash
