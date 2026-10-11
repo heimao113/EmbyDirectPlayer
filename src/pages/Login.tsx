@@ -64,7 +64,13 @@ export default function Login() {
       signIn(info)
       navigate('/')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const msg = err instanceof Error ? err.message : String(err)
+      // 网络层失败多为 CORS 拦截或服务离线,给出可操作的排障方向
+      if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) {
+        setError(msg + '(若地址确认无误,通常是服务器跨域(CORS)配置拦截——可用官方客户端验证该服是否可用)')
+      } else {
+        setError(msg)
+      }
     } finally {
       setBusy(false)
     }

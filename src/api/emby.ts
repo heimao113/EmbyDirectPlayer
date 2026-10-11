@@ -96,9 +96,10 @@ export class EmbyApi {
     const res = await fetch(this.url(path, opts.params), {
       keepalive: opts.keepalive,
       method: opts.method ?? 'GET',
+      // 标准 Authorization 头(内嵌 Token):几乎总在第三方反代的 CORS 白名单里,
+      // X-Emby-Token/X-Emby-Authorization 常被拒(预检拦截)
       headers: {
-        'X-Emby-Token': auth.token,
-        'X-Emby-Authorization': this.authHeader(),
+        Authorization: this.authHeader(),
         ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -126,7 +127,7 @@ export class EmbyApi {
         headers: {
           'Content-Type': 'application/json',
           // 登录请求还没有 token,只带客户端声明
-          'X-Emby-Authorization': this.authHeader(undefined),
+          Authorization: this.authHeader(undefined),
         },
         body: JSON.stringify({ Username: username, Pw: pw }),
       })
@@ -322,7 +323,7 @@ export class EmbyApi {
   async fetchText(path: string, params?: QueryParams): Promise<string> {
     const auth = this.mustAuth()
     const res = await fetch(this.url(path, params), {
-      headers: { 'X-Emby-Token': auth.token, 'X-Emby-Authorization': this.authHeader() },
+      headers: { Authorization: this.authHeader() },
     })
     if (!res.ok) throw new Error(`字幕加载失败 ${res.status}`)
     return res.text()
