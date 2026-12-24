@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "prebuild": "node scripts/sync-brand.mjs"
+    "prebuild": "node scripts/sync-brand.mjs && node scripts/patch-libmedia.mjs",
+    "predev": "node scripts/patch-libmedia.mjs"
   },
   "dependencies": {
     "@libmedia/avplayer": "^1.3.1",

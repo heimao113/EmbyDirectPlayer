@@ -24,11 +24,10 @@ export default function PosterCard({ item, width = 160 }: { item: BaseItem; widt
   // 分集用横版剧照卡(16:9),剧集/电影用竖版海报卡(2:3)
   if (isEpisode) {
     return (
-      <div className="episode-card" style={{ width }} onClick={() => navigate(target)}>
+      <div className={`episode-card ${item.UserData?.Played ? 'played' : ''}`} style={{ width }} onClick={() => navigate(target)}>
         <div className="episode-thumb">
           {img ? <img loading="lazy" src={img} alt={item.Name} /> : <div className="poster-fallback">{item.Name}</div>}
           <div className="poster-hover"><span className="poster-hover-play">▶</span></div>
-          {item.UserData?.Played && <span className="badge-watched">已看</span>}
           <span className="episode-badge">{item.ParentIndexNumber === 0 ? '特别篇' : `第 ${item.IndexNumber ?? '?'} 集`}</span>
           {pct > 0 && (
             <div className="progress-track">
@@ -42,7 +41,7 @@ export default function PosterCard({ item, width = 160 }: { item: BaseItem; widt
   }
 
   return (
-    <div className="poster-card" style={{ width }} onClick={() => navigate(target)}>
+    <div className={`poster-card ${item.UserData?.Played ? 'played' : ''}`} style={{ width }} onClick={() => navigate(target)}>
       <div className="poster-box">
         {img ? <img loading="lazy" src={img} alt={item.Name} /> : (
           <div className="poster-fallback gradient">
@@ -50,9 +49,9 @@ export default function PosterCard({ item, width = 160 }: { item: BaseItem; widt
             <span className="fallback-name">{item.Name.slice(0, 10)}</span>
           </div>
         )}
+        <div className="poster-scrim" />
         <div className="poster-hover"><span className="poster-hover-play">▶</span></div>
         {item.CommunityRating ? <span className="badge-rating">★ {item.CommunityRating.toFixed(1)}</span> : null}
-        {item.UserData?.Played && <span className="badge-watched">已看</span>}
         {pct > 0 && (
           <div className="progress-track">
             <div className="progress-fill" style={{ width: `${pct}%` }} />

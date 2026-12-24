@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useParams } from 'react-router-dom'
 import { useApp } from '../state'
 import PlayDialog from './PlayDialog'
-import type { BaseItem } from '../api/types'
+import PosterCard from '../components/PosterCard'
+import type { BaseItem, PersonInfo } from '../api/types'
 
 function fmtTicks(ticks?: number): string {
   if (!ticks) return '0:00'
@@ -13,17 +14,43 @@ function fmtTicks(ticks?: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`
 }
 
+function personRole(p: PersonInfo): string {
+  if (p.Role) return `饰 ${p.Role}`
+  switch (p.Type) {
+    case 'Director':
+      return '导演'
+    case 'Writer':
+      return '编剧'
+    case 'Producer':
+      return '制片'
+    case 'Composer':
+      return '音乐'
+    default:
+      return '演员'
+  }
+}
+
 export default function Detail() {
   const { id } = useParams<{ id: string }>()
   const { api } = useApp()
-  const navigate = useNavigate()
   const [item, setItem] = useState<BaseItem | null>(null)
   const [seasons, setSeasons] = useState<BaseItem[]>([])
   const [seasonId, setSeasonId] = useState<string | null>(null)
   const [episodes, setEpisodes] = useState<BaseItem[]>([])
+  const [similar, setSimilar] = useState<BaseItem[]>([])
   const [asc, setAsc] = useState(true)
+  const [expanded, setExpanded] = useState(false)
+  const [fav, setFav] = useState(false)
   const [playDialog, setPlayDialog] = useState<BaseItem | null>(null)
   const [error, setError] = useState('')
+
+  // 简介是否真的溢出(决定「展开」按钮显不显示)
+  const overviewRef = useRef<HTMLParagraphElement | null>(null)
+  const [overviewOverflow, setOverviewOverflow] = useState(false)
+  // 演职人员行左右滚动
+  const peopleRef = useRef<HTMLDivElement | null>(null)
+  const [canLeft, setCanLeft] = useState(false)
+  const [canRight, setCanRight] = useState(false)
 
   // 选集在外面完成:主按钮/选集行都打开播放确认弹窗(版本/线路/外部播放器)
   const openPlayDialog = async (): Promise<BaseItem | null> => {
@@ -42,14 +69,21 @@ export default function Detail() {
         : '立即播放'
     : '立即播放'
 
-
   useEffect(() => {
     if (!id) return
     setItem(null)
+    setSeasons([])
+    setSeasonId(null)
+    setEpisodes([])
+    setSimilar([])
+    setExpanded(false)
+    setOverviewOverflow(false)
+    setError('')
     api
       .item(id)
       .then(async (it) => {
         setItem(it)
+        setFav(Boolean(it.UserData?.IsFavorite))
         if (it.Type === 'Series') {
           const ss = await api.seasons(it.Id)
           setSeasons(ss)
@@ -57,6 +91,8 @@ export default function Detail() {
           const s1 = ss.find((x) => x.IndexNumber === 1) ?? ss[0]
           if (s1) setSeasonId(s1.Id)
         }
+        // 更多推荐(相似接口为空时按同体裁兜底;失败静默隐藏该板块)
+        api.similar(it.Id, it.Genres, 12).then(setSimilar).catch(() => {})
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
   }, [api, id])
@@ -72,17 +108,58 @@ export default function Detail() {
     }
   }, [api, seasonId, item])
 
+  // 简介溢出检测:只有实际被截断(超过 4 行)时才显示「展开」按钮
+  useEffect(() => {
+    if (expanded) return
+    const el = overviewRef.current
+    if (!el) return
+    const check = () => setOverviewOverflow(el.scrollHeight - el.clientHeight > 2)
+    check()
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [item, expanded])
+
+  // 演职人员行:判断能否左右滚动(显示/隐藏箭头并置灰边界)
+  useEffect(() => {
+    const el = peopleRef.current
+    if (!el) return
+    const update = () => {
+      setCanLeft(el.scrollLeft > 4)
+      setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4)
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => {
+      el.removeEventListener('scroll', update)
+      ro.disconnect()
+    }
+  }, [item])
+
   if (error) return <div className="page-error">加载失败:{error}</div>
   if (!item) return <div className="page-loading">加载中…</div>
 
   const isMovie = item.Type === 'Movie'
-  const meta = [
-    item.CommunityRating ? `★ ${item.CommunityRating.toFixed(1)}` : '',
-    item.ProductionYear ?? '',
-    item.Type === 'Series' && seasons.length > 0 ? `${seasons.length} 季` : '',
-    item.OfficialRating ?? '',
-    ...(item.Genres?.slice(0, 3) ?? []),
-  ].filter(Boolean)
+  const scrollPeople = (dir: number) => {
+    const el = peopleRef.current
+    if (el) el.scrollBy({ left: dir * Math.max(240, el.clientWidth * 0.6), behavior: 'smooth' })
+  }
+  const toggleFav = () => {
+    const next = !fav
+    setFav(next)
+    api.setFavorite(item.Id, next).catch(() => setFav(!next))
+  }
+
+  const chips = [
+    item.ProductionYear ? { text: String(item.ProductionYear) } : null,
+    item.Type === 'Series' && seasons.length > 0 ? { text: `${seasons.length} 季` } : null,
+    item.OfficialRating ? { text: item.OfficialRating } : null,
+    ...(item.Genres?.slice(0, 3) ?? []).map((g) => ({ text: g })),
+  ].filter(Boolean) as { text: string }[]
+
+  const orderedEpisodes = asc ? episodes : [...episodes].reverse()
 
   return (
     <div className="detail-page">
@@ -96,38 +173,148 @@ export default function Detail() {
         }}
       />
       <div className="detail-body">
-        <div className="detail-info">
+        {/* ===== 首屏:海报 + 主信息 + 右侧资料栏 ===== */}
+        <div className="detail-hero">
           {item.ImageTags?.Primary && (
-            <img className="detail-poster" src={api.imageUrl(item.Id, 'Primary', 400)} alt={item.Name} />
+            <img className="detail-poster" src={api.imageUrl(item.Id, 'Primary', 500)} alt={item.Name} />
           )}
-          <div className="detail-text">
-            <span className="detail-type-badge">{item.Type === 'Series' ? '剧集' : item.Type === 'Movie' ? '电影' : '视频'}</span>
-            <h1>{item.Name}</h1>
+
+          <div className="detail-main">
+            <div className="detail-chips">
+              <span className="detail-type-badge">
+                {item.Type === 'Series' ? '剧集' : item.Type === 'Movie' ? '电影' : '视频'}
+              </span>
+              {chips.map((c) => (
+                <span key={c.text} className="detail-chip">{c.text}</span>
+              ))}
+              {item.CommunityRating ? (
+                <span className="detail-chip badge-rate">★ {item.CommunityRating.toFixed(1)}</span>
+              ) : null}
+            </div>
+
+            <h1 className="detail-title">{item.Name}</h1>
             {item.OriginalTitle && item.OriginalTitle !== item.Name && (
               <div className="detail-origtitle">{item.OriginalTitle}</div>
             )}
-            <div className="detail-badges">
-              {meta.map((m, i) => <span key={i} className={i === 0 && String(m).startsWith('★') ? 'badge-rate' : ''}>{m}</span>)}
-            </div>
-            {item.Overview && <p className="detail-overview">{item.Overview}</p>}
+
             {(isMovie || item.Type === 'Episode' || item.Type === 'Video' || item.Type === 'Series') && (
-              <div className="detail-actions-wrap">
-                <div className="detail-actions">
-                  <button className="cta-primary" onClick={() => { void openPlayDialog().then((t) => t && setPlayDialog(t)) }}>
-                    ▶ {playLabel}
+              <div className="detail-actions">
+                <button
+                  className="cta-primary"
+                  onClick={() => { void openPlayDialog().then((t) => t && setPlayDialog(t)) }}
+                >
+                  ▶ {playLabel}
+                </button>
+                <button className={`cta-ghost ${fav ? 'fav-on' : ''}`} onClick={toggleFav}>
+                  {fav ? '♥ 已收藏' : '♡ 加入收藏'}
+                </button>
+              </div>
+            )}
+
+            {item.Overview && (
+              <div className="detail-overview-wrap">
+                <p
+                  ref={overviewRef}
+                  className={`detail-overview ${expanded ? 'expanded' : ''}`}
+                >
+                  {item.Overview}
+                </p>
+                {(overviewOverflow || expanded) && (
+                  <button className="detail-expand" onClick={() => setExpanded((v) => !v)}>
+                    {expanded ? '收起' : '展开'}
                   </button>
-                  <button className="cta-ghost">♡ 加入收藏</button>
-                </div>
+                )}
               </div>
             )}
           </div>
+
+          <aside className="detail-facts">
+            <div className="facts-title">剧集信息</div>
+            <dl className="facts-list">
+              <div className="fact-row"><dt>剧名</dt><dd>{item.Name}</dd></div>
+              {(item.PremiereDate || item.ProductionYear) && (
+                <div className="fact-row">
+                  <dt>首播</dt>
+                  <dd>{item.PremiereDate ? item.PremiereDate.slice(0, 10) : item.ProductionYear}</dd>
+                </div>
+              )}
+              {item.Type === 'Series' && (
+                <div className="fact-row"><dt>季数</dt><dd>{seasons.length} 季</dd></div>
+              )}
+              {item.Type !== 'Series' && item.RunTimeTicks ? (
+                <div className="fact-row"><dt>时长</dt><dd>{fmtTicks(item.RunTimeTicks)}</dd></div>
+              ) : null}
+              {item.OfficialRating && (
+                <div className="fact-row"><dt>分级</dt><dd>{item.OfficialRating}</dd></div>
+              )}
+              {item.Genres && item.Genres.length > 0 && (
+                <div className="fact-row"><dt>类型</dt><dd>{item.Genres.join(' / ')}</dd></div>
+              )}
+              {item.CommunityRating ? (
+                <div className="fact-row"><dt>评分</dt><dd>★ {item.CommunityRating.toFixed(1)}</dd></div>
+              ) : null}
+            </dl>
+          </aside>
         </div>
 
         {playDialog && <PlayDialog item={playDialog} onClose={() => setPlayDialog(null)} />}
 
+        {/* ===== 演职人员 ===== */}
+        {item.People && item.People.length > 0 && (
+          <section className="detail-section detail-people">
+            <div className="section-head">
+              <h2>演职人员</h2>
+              {(canLeft || canRight) && (
+                <div className="row-nav">
+                  <button
+                    className="row-nav-btn"
+                    disabled={!canLeft}
+                    onClick={() => scrollPeople(-1)}
+                    aria-label="向左滚动"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+                  </button>
+                  <button
+                    className="row-nav-btn"
+                    disabled={!canRight}
+                    onClick={() => scrollPeople(1)}
+                    aria-label="向右滚动"
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="people-row" ref={peopleRef}>
+              {item.People.slice(0, 18).map((p, i) => (
+                <div className="person" key={`${p.Id ?? p.Name}-${i}`}>
+                  <span className="person-avatar">
+                    <span className="person-initial">{p.Name.slice(0, 1)}</span>
+                    {p.Id && p.PrimaryImageTag ? (
+                      <img
+                        src={api.imageUrl(p.Id, 'Primary', 96)}
+                        alt={p.Name}
+                        loading="lazy"
+                        onError={(e) => { e.currentTarget.style.display = 'none' }}
+                      />
+                    ) : null}
+                  </span>
+                  <div className="person-meta">
+                    <div className="person-name" title={p.Name}>{p.Name}</div>
+                    <div className="person-role">{personRole(p)}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* ===== 剧集列表 ===== */}
         {item.Type === 'Series' && (
-          <div className="episodes">
-            <h2 className="episodes-title">剧集列表 <span className="count">{seasons.length} 季</span></h2>
+          <section className="detail-section detail-episodes">
+            <div className="section-head">
+              <h2>剧集列表 <span className="count">{seasons.length} 季</span></h2>
+            </div>
             <div className="season-tabs">
               {seasons.map((s) => (
                 <button
@@ -141,29 +328,56 @@ export default function Detail() {
               <span className="spacer" />
               <button className="order-toggle" onClick={() => setAsc(!asc)}>{asc ? '正序' : '倒序'}</button>
             </div>
-            <div className="episode-list">
-              {(asc ? episodes : [...episodes].reverse()).map((ep) => {
+            <div className="episode-grid">
+              {orderedEpisodes.map((ep, idx) => {
                 const epPos = ep.UserData?.PlaybackPositionTicks ?? 0
                 const pct = ep.RunTimeTicks ? Math.min(100, (epPos / ep.RunTimeTicks) * 100) : 0
+                const epNo = ep.IndexNumber ?? idx + 1
                 return (
-                  <div key={ep.Id} className="episode-row" onClick={() => setPlayDialog(ep)}>
-                    {ep.ImageTags?.Primary && (
-                      <img className="ep-thumb" src={api.imageUrl(ep.Id, 'Primary', 320)} loading="lazy" alt="" />
-                    )}
-                    <div className="ep-info">
-                      <span className="ep-name">{ep.Name}</span>
-                      <span className="ep-sub">{fmtTicks(ep.RunTimeTicks)}{epPos > 0 ? ` · 看到 ${Math.round(pct)}%` : ''}</span>
+                  <div
+                    key={ep.Id}
+                    className={`episode-card ${ep.UserData?.Played ? 'played' : ''}`}
+                    onClick={() => setPlayDialog(ep)}
+                  >
+                    <span className="episode-num">{String(epNo).padStart(2, '0')}</span>
+                    <div className="episode-thumb">
+                      {ep.ImageTags?.Primary ? (
+                        <img src={api.imageUrl(ep.Id, 'Primary', 320)} loading="lazy" alt="" />
+                      ) : null}
                       {pct > 0 && (
                         <div className="progress-track">
                           <div className="progress-fill" style={{ width: `${pct}%` }} />
                         </div>
                       )}
                     </div>
+                    <div className="episode-info">
+                      <div className="episode-name" title={ep.Name}>{ep.Name}</div>
+                      <div className="episode-meta">
+                        {fmtTicks(ep.RunTimeTicks)}
+                        {ep.PremiereDate ? ` · ${ep.PremiereDate.slice(0, 10)}` : ''}
+                        {pct > 0 ? ` · 看到 ${Math.round(pct)}%` : ''}
+                      </div>
+                      {ep.Overview ? <p className="episode-overview">{ep.Overview}</p> : null}
+                    </div>
                   </div>
                 )
               })}
             </div>
-          </div>
+          </section>
+        )}
+
+        {/* ===== 更多推荐 ===== */}
+        {similar.length > 0 && (
+          <section className="detail-section detail-similar">
+            <div className="section-head">
+              <h2>更多推荐 <span className="count">{similar.length} 部</span></h2>
+            </div>
+            <div className="poster-row">
+              {similar.map((it) => (
+                <PosterCard key={it.Id} item={it} width={168} />
+              ))}
+            </div>
+          </section>
         )}
       </div>
     </div>

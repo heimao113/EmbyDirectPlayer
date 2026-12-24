@@ -10,7 +10,7 @@
 const LONGPRESS_MS = 480
 const TAP_MS = 260
 const MOVE_TOLERANCE = 12
-const TEMP_RATE = 2
+const TEMP_RATE = 3
 
 export interface MobileGestureHandlers {
   onSingleTap: () => void
@@ -43,6 +43,9 @@ export function attachMobileGestures(surface: HTMLElement, h: MobileGestureHandl
 
   let pillTimer = 0
   let brightTimer = 0
+  // 单击等待双击判定的计时器:必须挂在手势层作用域(不能挂在每次抬手即丢弃的 active 上)
+  let tapWait = 0
+  let tapWaitZone: 'l' | 'r' | 'c' | null = null
   const showPill = (html: string) => {
     pill.innerHTML = html
     pill.style.display = 'flex'
@@ -69,8 +72,6 @@ export function attachMobileGestures(surface: HTMLElement, h: MobileGestureHandl
     baseBright: number
     startY: number
     scrubSec?: number
-    tapWait?: number
-    tapWaitZone?: 'l' | 'r' | 'c' | null
   }
   let active: GestureState | null = null
 
@@ -99,7 +100,7 @@ export function attachMobileGestures(surface: HTMLElement, h: MobileGestureHandl
       active.longFired = true
       active.type = 'longpress'
       h.onLongPressStart()
-      showPill('<b style="font-size:16px">2×</b>')
+      showPill(`<b style="font-size:16px">${TEMP_RATE}×</b>`)
     }, LONGPRESS_MS)
   }
 
@@ -109,6 +110,8 @@ export function attachMobileGestures(surface: HTMLElement, h: MobileGestureHandl
     const dx = p.x - active.x, dy = p.y - active.y
     if (!active.moved && Math.hypot(dx, dy) > MOVE_TOLERANCE) {
       active.moved = true
+      // 第二次按下后开始拖动:取消第一次单击的待判定,避免拖动过程中误触发单击
+      if (tapWait) { window.clearTimeout(tapWait); tapWait = 0; tapWaitZone = null }
       if (active.lpTimer) { window.clearTimeout(active.lpTimer); active.lpTimer = 0 }
       if (active.longFired) { h.onLongPressEnd(); active = null; return }
       // 起手即判定拖动类型:横向 scrub / 左半亮度 / 右半音量
@@ -150,18 +153,19 @@ export function attachMobileGestures(surface: HTMLElement, h: MobileGestureHandl
     // tap:等待第二次点击判定双击
     const p = localPoint(e)
     const zone = p.x < p.w * 0.4 ? 'l' : p.x > p.w * 0.6 ? 'r' : 'c'
-    if (a.tapWait) {
-      window.clearTimeout(a.tapWait)
-      a.tapWait = 0
-      a.tapWaitZone = null
+    if (tapWait) {
+      window.clearTimeout(tapWait)
+      tapWait = 0
+      tapWaitZone = null
       h.onDoubleTap(zone)
       return
     }
-    a.tapWaitZone = zone
-    a.tapWait = window.setTimeout(() => {
-      a.tapWait = 0; a.tapWaitZone = null
+    tapWaitZone = zone
+    tapWait = window.setTimeout(() => {
+      tapWait = 0
+      tapWaitZone = null
       h.onSingleTap()
-    }, 260)
+    }, TAP_MS)
   }
 
   surface.addEventListener('pointerdown', onPointerDown)
@@ -179,6 +183,8 @@ export function attachMobileGestures(surface: HTMLElement, h: MobileGestureHandl
     surface.removeEventListener('pointerup', onPointerUp)
     surface.removeEventListener('contextmenu', noCtx)
     window.clearTimeout(pillTimer)
+    window.clearTimeout(brightTimer)
+    window.clearTimeout(tapWait)
     hud.remove()
   }
 }

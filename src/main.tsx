@@ -4,6 +4,7 @@ import { BrowserRouter } from 'react-router-dom'
 import { AppProvider } from './state'
 import App from './App'
 import './styles.css'
+import './galaxy.css'
 
 import { APP_NAME } from './config'
 

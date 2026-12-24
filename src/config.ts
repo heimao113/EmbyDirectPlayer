@@ -1,7 +1,7 @@
 /** 站点配置:以下均为通用默认值,私有部署用 .env.local(gitignored)覆盖,变量见 README */
 
 /** 站点名(浏览器标签标题,main.tsx 运行时覆盖) */
-export const APP_NAME: string = import.meta.env.VITE_APP_NAME ?? 'Emby 直连播放器'
+export const APP_NAME: string = import.meta.env.VITE_APP_NAME ?? 'Emby Cinema Pro'
 
 /** 注册页地址;留空则登录页不显示注册入口 */
 export const REGISTER_URL: string = import.meta.env.VITE_REGISTER_URL ?? ''

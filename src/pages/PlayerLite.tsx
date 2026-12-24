@@ -2,7 +2,7 @@
  * 官方文档复刻版播放页(libmedia AVPlayer 标准集成)。
  *
  * 按 https://zhaohappy.github.io/libmedia/docs 的官方用法实现:
- * - AVPlayer 构造:container + getWasm(官方示例同款 codecId 映射,自托管 wasm)
+ * - AVPlayer 构造:container + wasmBaseUrl(自托管 public/wasm,不依赖 jsdelivr CDN)
  * - load(url, LoadOptions):ext / maxProbeDuration / ioLoaderOptions(preload、重试)
  *   / externalSubtitles(官方外挂字幕接口,Emby 提取的字幕以 File 装载)
  * - 生命周期事件:LOADED → 续播定位 + play;PAUSED/PLAYED;ENDED → 看完 + 下一集
@@ -16,52 +16,120 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { CAN_STREAM_RENDER, HAS_REAL_WEBGL } from '../player/wasmShim'
 import AVPlayer, { Events } from '@libmedia/avplayer'
 import { AVCodecID } from '@libmedia/avutil/enum'
 import { useApp } from '../state'
 import { loadPlaySession } from '../player/session'
 import type { BaseItem, MediaSource, MediaStream } from '../api/types'
-import { buildDeviceProfile, isAudioLocallyDecodable, pickPreferredAudioIndex } from '../player/deviceProfile'
-import { fetchSubtitleText, toFixedFormatAss, setBilingualStripPref, getBilingualStripPref, stripJapaneseEvents } from '../player/subtitles'
+import {
+  buildDeviceProfile,
+  isAudioLocallyDecodable,
+  pickPreferredAudioIndex,
+} from '../player/deviceProfile'
+import { stripApiKeyFromUrl, type EmbyApi } from '../api/emby'
+import {
+  fetchSubtitleText,
+  parseFixedAssCues,
+  toFixedFormatAss,
+  getBilingualStripPref,
+  setBilingualStripPref,
+  getSubtitleSizePref,
+  setSubtitleSizePref,
+  type FixedAssCue,
+  type SubtitleSizePreset,
+} from '../player/subtitles'
 import { registerFontFaces } from '../player/fonts'
-import { mapUint8Array } from '@libmedia/cheap'
 import { attachMobileGestures } from '../player/mobileTouch'
+import { MemoryCacheIOLoader, pickMemoryCacheBudget } from '../player/cacheIoLoader'
+import { destroyPlayerAndRelease } from '../player/avplayerCleanup'
 
 const WASM_BASE = new URL(import.meta.env.BASE_URL, location.href).href
 
-/** 长按临时倍速(松手恢复 1×) */
-const TEMP_RATE = 2
+/** 长按/按住快进键的临时倍速(松手恢复原速,设计稿为 3×) */
+const TEMP_RATE = 3
+
+/** 网络速率显示:小于 1MB/s 用 KB/s,避免低速时一直是 0.0 MB/s */
+function formatRateText(bps: number): string {
+  const val = Number.isFinite(bps) && bps > 0 ? bps : 0
+  return val >= 1024 * 1024
+    ? `↓ ${(val / 1024 / 1024).toFixed(2)} MB/s`
+    : `↓ ${Math.round(val / 1024)} KB/s`
+}
+
+/** 字幕偏好签名:用于判断某条轨已装载的内核流是否对应当前「双语/仅中文 + 字号」 */
+const subPrefSig = (strip: boolean, size: SubtitleSizePreset) => `${strip ? '1' : '0'}|${size}`
+
+/** 将 Emby 返回的相对或绝对流地址剥离 token 并解析为可请求的绝对 URL(兼容 viaMirror 与同源模式) */
+function resolveEmbyStreamUrl(api: EmbyApi, rawUrl: string): string {
+  const cleaned = stripApiKeyFromUrl(rawUrl.trim())
+  if (!cleaned) return ''
+  if (/^https?:\/\//i.test(cleaned)) return cleaned
+  const path = cleaned.startsWith('/') ? cleaned : `/${cleaned}`
+  try {
+    // api.url 基于当前 api 的 server(含备用线路/同源模式)拼接,避免落到 localhost:5173
+    return api.url(path)
+  } catch {
+    return new URL(path, location.href).toString()
+  }
+}
 
 /** 控制栏 SVG 图标(B 站风格线性,替代字符/emoji,跨平台渲染一致) */
 const I = {
   play: (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72c0 .8.87 1.3 1.56.88l10.5-6.86a1.05 1.05 0 0 0 0-1.76L9.56 4.26A1.04 1.04 0 0 0 8 5.14z" /></svg>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.14v13.72c0 .8.87 1.3 1.56.88l10.5-6.86a1.05 1.05 0 0 0 0-1.76L9.56 4.26A1.04 1.04 0 0 0 8 5.14z" /></svg>
   ),
   pause: (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /></svg>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z" /></svg>
+  ),
+  prevEp: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" /></svg>
+  ),
+  nextEp: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" /></svg>
   ),
   back10: (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-      <path d="M11.99 5V1l-5 5 5 5v-4c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 19.99 13c0-4.42-3.58-8-8-8zm-7 1.2L3.58 7.61A7.93 7.93 0 0 0 1.99 13c0 4.42 3.58 8 8 8v-2c-3.31 0-6-2.69-6-6 0-1.78.78-3.38 2.02-4.47z" />
-      <text x="12" y="15.5" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="currentColor" stroke="none">10</text>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M11 19l-9-7 9-7v14z" />
+      <path d="M22 19l-9-7 9-7v14z" />
     </svg>
   ),
   fwd10: (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
-      <g transform="translate(24 0) scale(-1 1)">
-        <path d="M11.99 5V1l-5 5 5 5v-4c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 19.99 13c0-4.42-3.58-8-8-8zm-7 1.2L3.58 7.61A7.93 7.93 0 0 0 1.99 13c0 4.42 3.58 8 8 8v-2c-3.31 0-6-2.69-6-6 0-1.78.78-3.38 2.02-4.47z" />
-      </g>
-      <text x="12" y="15.5" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="currentColor" stroke="none">10</text>
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M13 5l9 7-9 7V5z" />
+      <path d="M2 5l9 7-9 7V5z" />
+    </svg>
+  ),
+  sub: (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="4" width="20" height="16" rx="3" />
+      <path d="M7 15h4M15 15h2M7 11h2M13 11h4" />
+    </svg>
+  ),
+  audio: (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </svg>
+  ),
+  speed: (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 14l4-4" />
+      <path d="M3.34 19a10 10 0 1 1 17.32 0" />
     </svg>
   ),
   vol: (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" /></svg>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" /></svg>
   ),
   volOff: (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z" /></svg>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z" /></svg>
+  ),
+  more: (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg>
   ),
   fs: (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z" /></svg>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z" /></svg>
   ),
 }
 
@@ -104,46 +172,6 @@ const VIDEO_CODEC_ID: Record<string, number> = {
 }
 const VIDEO_CODEC_IDS = new Set(Object.values(VIDEO_CODEC_ID))
 
-/** 官方示例同款:getWasm 按 codecId 返回自托管解码器 */
-function getWasm(type: 'decoder' | 'resampler' | 'stretchpitcher', codecId?: number): string {
-  const v = WASM_SIMD ? 'simd' : ''
-  const suffix = v ? `-${v}` : ''
-  const d = `${WASM_BASE}wasm/decode/`
-  if (type === 'decoder' && codecId !== undefined) {
-    if (VIDEO_CODEC_IDS.has(codecId)) WASM_VDEC_USED.add(codecId)
-    const map: Record<number, string> = {
-      [AVCodecID.AV_CODEC_ID_AAC]: `${d}aac${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_MP3]: `${d}mp3${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_FLAC]: `${d}flac${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_AC3]: `${d}ac3${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_EAC3]: `${d}eac3${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_DTS]: `${d}dca${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_H264]: `${d}h264${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_HEVC]: `${d}hevc${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_AV1]: `${d}av1${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_VP8]: `${d}vp8${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_VP9]: `${d}vp9${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_MPEG2VIDEO]: `${d}mpeg2video${suffix}.wasm`,
-      [AVCodecID.AV_CODEC_ID_MPEG4]: `${d}mpeg4${suffix}.wasm`,
-    }
-    if (map[codecId]) return map[codecId]
-  }
-  if (type === 'resampler') return `${WASM_BASE}wasm/resample/resample${suffix}.wasm`
-  if (type === 'stretchpitcher') return `${WASM_BASE}wasm/stretchpitch/stretchpitch${suffix}.wasm`
-  return `${d}aac${suffix}.wasm`
-}
-
-/** WASM SIMD 能力检测(官方标准字节序列):不支持的内核(部分国产手机浏览器)退回普通版解码器 */
-const WASM_SIMD = (() => {
-  try {
-    return WebAssembly.validate(
-      new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]),
-    )
-  } catch {
-    return false
-  }
-})()
-
 /** 各声道数的标准布局掩码(ffmpeg av_channel_layout_default 同款) */
 const CHANNEL_DEFAULT_MASK: Record<number, bigint> = {
   1: 0x4n, 2: 0x3n, 3: 0xBn, 4: 0x107n, 5: 0x37n, 6: 0x3Fn, 7: 0x70Fn, 8: 0x63Fn,
@@ -156,14 +184,6 @@ interface SrcInfo {
   audioTranscoded?: boolean
 }
 
-interface ExtSubInfo {
-  index: number
-  codec: string
-  language?: string
-  title?: string
-  deliveryUrl?: string
-}
-
 export default function PlayerLite() {
   const navigate = useNavigate()
   const { id: itemId = '' } = useParams<{ id: string }>()
@@ -172,10 +192,15 @@ export default function PlayerLite() {
 
   // 备用线路:详情页"备用线路"按钮把反代地址写进播放会话,这里克隆 api
   // 让播放链路所有请求(PlaybackInfo/媒体流/字幕/进度)都走该反代
-  const { viaMirror, sessionMsId } = useMemo(() => {
+  const { viaMirror, sessionMsId, sessionSubIndex, sessionRouteName } = useMemo(() => {
     const sid = searchParams.get('session')
     const sess = sid ? loadPlaySession(sid) : null
-    return { viaMirror: sess?.srv ?? '', sessionMsId: sess?.msId ?? '' }
+    return {
+      viaMirror: sess?.srv ?? '',
+      sessionMsId: sess?.msId ?? '',
+      sessionSubIndex: sess?.subIndex ?? null,
+      sessionRouteName: Array.from((sess?.routeName ?? '').trim()).slice(0, 4).join(''),
+    }
   }, [searchParams])
   const api = useMemo(
     () => (viaMirror ? sharedApi.withServer(viaMirror) : sharedApi),
@@ -188,10 +213,6 @@ export default function PlayerLite() {
   const playSessionRef = useRef<string | undefined>(undefined)
   const startedRef = useRef(false)
   const pausedRef = useRef(false)
-  const extSubsRef = useRef<ExtSubInfo[] | null>(null)
-  const loadedExtKeyRef = useRef('')
-  const audioStallRef = useRef(0)
-  const audioReloadRef = useRef({ count: 0, lastAt: 0 })
   const hintRef = useRef<number | undefined>(undefined)
   const srcRef = useRef<SrcInfo | null>(null)
   const extSubsPRef = useRef<Promise<Array<{ source: File; lang?: string; title?: string; embyIndex: number }>> | null>(null)
@@ -212,6 +233,9 @@ export default function PlayerLite() {
     const p = playerRef.current
     if (!p) return
     void p.play().catch(() => {})
+    // MediaStream 兜底模式:同步启动承载视频流的 <video>(等 srcObject 挂上轨道后再 play)
+    const sv = streamVideoRef.current
+    if (sv && sv.srcObject && sv.paused) void sv.play().catch(() => {})
     window.setTimeout(() => {
       try {
         const AP = AVPlayer as unknown as { isAudioContextSuspended?: () => boolean }
@@ -236,6 +260,8 @@ export default function PlayerLite() {
   const [forceLandscape, setForceLandscape] = useState(false)
   const orientRetryRef = useRef<number[]>([])
   const [gotFirstFrame, setGotFirstFrame] = useState(false)
+  const gotFirstFrameRef = useRef(false)
+  useEffect(() => { gotFirstFrameRef.current = gotFirstFrame }, [gotFirstFrame])
   // 刷新后自动播放策略会挂起 AudioContext(视频 canvas 照走、无声):需要用户手势恢复
   const [audioDead, setAudioDead] = useState(false)
   const [seekFlash, setSeekFlash] = useState<{ side: 'l' | 'r' } | null>(null)
@@ -247,19 +273,70 @@ export default function PlayerLite() {
   }, [])
 
   const [item, setItem] = useState<BaseItem | null>(null)
+  const itemRef = useRef<BaseItem | null>(null)
+  useEffect(() => { itemRef.current = item }, [item])
+  // 上一集 / 下一集(按当前 Series + Season 列表计算相邻集)
+  const [epNav, setEpNav] = useState<{ prev?: string; next?: string }>({})
+  useEffect(() => {
+    let cancelled = false
+    setEpNav({})
+    const curItem = item
+    if (!curItem || curItem.Type !== 'Episode' || !curItem.SeriesId || !curItem.SeasonId) return
+    ;(async () => {
+      try {
+        const eps = await api.episodes(curItem.SeriesId!, curItem.SeasonId!)
+        if (cancelled) return
+        const idx = eps.findIndex((x) => x.Id === curItem.Id)
+        if (idx < 0) return
+        setEpNav({
+          prev: idx > 0 ? eps[idx - 1].Id : undefined,
+          next: idx < eps.length - 1 ? eps[idx + 1].Id : undefined,
+        })
+      } catch { /* ignore */ }
+    })()
+    return () => { cancelled = true }
+  }, [api, item])
+  const hasPrevEp = Boolean(epNav.prev)
+  const hasNextEp = Boolean(epNav.next)
+  const goPrevEp = useCallback(() => { if (epNav.prev) navigate(`/play/${epNav.prev}`) }, [epNav.prev, navigate])
+  const goNextEp = useCallback(() => { if (epNav.next) navigate(`/play/${epNav.next}`) }, [epNav.next, navigate])
   const [src, setSrc] = useState<SrcInfo | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [errText, setErrText] = useState('')
+  // 无 WebGL 兜底:MediaStream 容器渲染(MediaStreamTrackGenerator → <video srcObject>)
+  const mediaStreamRef = useRef<InstanceType<typeof globalThis.MediaStream> | null>(null)
+  const streamVideoRef = useRef<HTMLVideoElement | null>(null)
+  const streamAttachCleanupRef = useRef<(() => void) | null>(null)
+  const subOverlayRef = useRef<HTMLDivElement | null>(null)
+  const fallbackSubCuesRef = useRef<FixedAssCue[]>([])
   const [stage, setStage] = useState(() => (viaMirror ? '正在建立播放链路(备用线路)…' : '正在建立播放链路…'))
   const [badge, setBadge] = useState('')
   // 控制栏状态
   const [paused, setPaused] = useState(false)
   const [cur, setCur] = useState(0)
   const [dur, setDur] = useState(0)
+  const durRef = useRef(0)
+  useEffect(() => { durRef.current = dur }, [dur])
   const [volume, setVolume] = useState(() => Number(localStorage.getItem('ewp/volume') ?? 1) || 1)
+  const volumeRef = useRef(volume)
+  useEffect(() => { volumeRef.current = volume }, [volume])
   const [muted, setMuted] = useState(false)
+  const mutedRef = useRef(false)
+  useEffect(() => { mutedRef.current = muted }, [muted])
   const [rate, setRate] = useState(1)
+  const rateRef = useRef(1)
+  // 按住快进键/长按屏幕的临时倍速状态(设计稿:3.0x 倍速快进中 »)
+  const [boost, setBoost] = useState(false)
+  const boostRef = useRef(false)
+  const preBoostRateRef = useRef(1)
+  // 快进键长按判定(≥350ms 进入 3x,抬起恢复;短按仍 +10s)
+  const fwdHoldTimerRef = useRef<number | undefined>(undefined)
+  const fwdHeldRef = useRef(false)
   const [subOn, setSubOn] = useState(true)
+  const [stripBilingual, setStripBilingual] = useState(() => getBilingualStripPref())
+  const [subSize, setSubSize] = useState<SubtitleSizePreset>(() => getSubtitleSizePref())
+  // 原始文本字幕缓存(用于「字」菜单里双语/仅中文、字号三档热切换时重新生成固定格式 ASS)
+  const rawSubsRef = useRef<Array<{ raw: string; lang: string; title: string; embyIndex: number; resX: number; resY: number; sig?: string }>>([])
   // 字幕轨选择(UHD 式):全部文本轨列出由用户挑选
   const [subMenuTracks, setSubMenuTracks] = useState<Array<{ embyIndex: number; label: string }>>([])
   const [selectedSubEmby, setSelectedSubEmby] = useState<number | null>(null)
@@ -268,12 +345,17 @@ export default function PlayerLite() {
   const [resolveNonce, setResolveNonce] = useState(0)
   const extSubStreamIdOfRef = useRef<Map<number, number>>(new Map())
   const [showControls, setShowControls] = useState(true)
-  const [openMenu, setOpenMenu] = useState<'audio' | 'speed' | 'sub' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'audio' | 'speed' | 'sub' | 'more' | null>(null)
   const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string }>>([])
   const [selectedAudioId, setSelectedAudioId] = useState(-1)
   // 播放链路统计(打开后长久保活,seek/拖动不影响)
   const [diagOpen, setDiagOpen] = useState(false)
-  const [moreOpen, setMoreOpen] = useState(false)
+  // 实时视频流吞吐(右上角状态区,不依赖统计面板是否打开)
+  const [liveRateText, setLiveRateText] = useState('↓ 0 KB/s')
+  // 缓存/下载进度百分比(0-1000),用于进度条上的浅色缓存条(内置拉流回退路径)
+  const [bufPct, setBufPct] = useState(0)
+  // 内存缓存 loader 的缓存区间(千分比),可同时显示多段缓存
+  const [cacheSegs, setCacheSegs] = useState<Array<{ l: number; w: number }>>([])
   const [diag, setDiag] = useState<{
     container: string
     vCount: number
@@ -300,51 +382,17 @@ export default function PlayerLite() {
   const seekLockRef = useRef<{ target: number; until: number } | null>(null)
   const bitrateHistRef = useRef<number[]>([])
   const rxPrevRef = useRef<{ bytes: number; t: number } | null>(null)
+  const liveRxRef = useRef<{ bytes: number; t: number; loader?: MemoryCacheIOLoader | null } | null>(null)
+  const cacheLoaderRef = useRef<MemoryCacheIOLoader | null>(null)
+  const bufBaseBytesRef = useRef(0)
+  const bufBaseSecRef = useRef(0)
   const hideTimerRef = useRef<number | null>(null)
   const shellRef = useRef<HTMLDivElement | null>(null)
+  const reloadingRef = useRef(false)
+  const lastSeekDoneRef = useRef(0)
+  const hardReloadRef = useRef<(atSec: number) => Promise<void>>(async () => {})
 
   const profile = useMemo(() => buildDeviceProfile(false), [])
-
-  /** 整条切 remux(视频 -c copy 仅音频转 AAC);无可用链返回 false */
-  const switchToRemux = useCallback(async (): Promise<boolean> => {
-    let remux = (msRef.current?.DirectStreamUrl ?? msRef.current?.TranscodingUrl ?? '').trim()
-    if (!remux) {
-      const tr = await api.playbackInfo(itemId, profile, 0, true).catch(() => null)
-      const ms2 = tr?.MediaSources?.[0]
-      if (ms2) {
-        msRef.current = ms2
-        remux = (ms2.DirectStreamUrl ?? ms2.TranscodingUrl ?? '').trim()
-      }
-    }
-    if (!remux) return false
-    const url = remux.startsWith('http') ? new URL(remux).pathname + new URL(remux).search : remux
-    const ext = (url.match(/\.(mkv|ts|m3u8|mp4)(?:$|\?)/i)?.[1] ?? 'mkv').toLowerCase()
-    setSrc({ url, kind: 'direct-stream', ext, audioTranscoded: true })
-    return true
-  }, [api, itemId, profile])
-
-  // ---------- MSE 管线 video 元素铺满(内联样式,优先级最高) ----------
-  useEffect(() => {
-    if (status !== 'ready') return
-    let n = 0
-    const t = setInterval(() => {
-      n += 1
-      const v = surfaceRef.current?.querySelector('video')
-      if (v) {
-        const need = v.style.position !== 'absolute' || v.style.width !== '100%' || v.style.objectFit !== 'contain'
-        if (need) {
-          v.style.position = 'absolute'
-          v.style.inset = '0'
-          v.style.width = '100%'
-          v.style.height = '100%'
-          v.style.objectFit = 'contain'
-          v.style.background = '#000'
-        }
-      }
-      if (n >= 15) window.clearInterval(t)
-    }, 1000)
-    return () => window.clearInterval(t)
-  }, [status])
 
   // ---------- MSE video 元素铺满监护(移回渲染面 + 内联样式) ----------
   useEffect(() => {
@@ -373,16 +421,19 @@ export default function PlayerLite() {
   const prepareExternalSubs = useCallback(async (): Promise<Array<{ source: File; lang?: string; title?: string; embyIndex: number }>> => {
     const ms = msRef.current
     if (!ms) return []
-    // 取回片源的全部文本字幕轨(每轨独立提取、独立容错):
-    // libmedia 的 demuxer 对部分 MKV 解不出字幕流(如罪恶王冠/旋风管家),
-    // 必须通过 Emby 提取接口获取字幕内容,经 loadExternalSubtitle 装载
-    const text = (ms.MediaStreams ?? []).filter(
-      (x) =>
-        x.Type === 'Subtitle' &&
-        !['pgs', 'pgssub', 'dvdsub', 'sup', 'dvbsub'].includes((x.Codec ?? '').toLowerCase()),
-    )
+    const GRAPHIC = ['pgs', 'pgssub', 'dvdsub', 'sup', 'dvbsub']
+    const allSubs = (ms.MediaStreams ?? []).filter((x) => x.Type === 'Subtitle')
+    const picked = sessionSubIndex != null ? allSubs.find((x) => x.Index === sessionSubIndex) : undefined
+    const pickedGraphic = Boolean(picked && GRAPHIC.includes((picked.Codec ?? '').toLowerCase()))
+    const text = allSubs.filter((x) => !GRAPHIC.includes((x.Codec ?? '').toLowerCase()))
     if (text.length === 0) return []
-    const strip = getBilingualStripPref()
+    rawSubsRef.current = []
+    fallbackSubCuesRef.current = []
+    const vStream = (ms.MediaStreams ?? []).find((x) => x.Type === 'Video')
+    const resX = vStream?.Width || 1920
+    const resY = vStream?.Height || 1080
+    const initStrip = getBilingualStripPref()
+    const initSize = getSubtitleSizePref()
     const results = await Promise.all(
       text.map(async (pick): Promise<{ source: File; lang: string; title: string; embyIndex: number } | null> => {
         try {
@@ -392,17 +443,18 @@ export default function PlayerLite() {
             itemId,
             ms.Id,
           )
-          // 固定格式:统一思源黑体/底部居中,双语按行堆叠;双语剥离按持久化偏好
-          const base = strip ? stripJapaneseEvents(raw) : raw
-          const content = toFixedFormatAss(base, 1920, 1080)
-          const file = new File([content], `subtitle-${pick.Index}.ass`, { type: 'text/plain' })
-          console.info(`[subtitle] 提取(固定格式):轨 ${pick.Index} ${pick.Codec} ${Math.round(content.length / 1024)}KB`)
-          return {
-            source: file,
-            lang: pick.Language ?? pick.Codec ?? '',
-            title: pick.DisplayTitle ?? pick.Title ?? `字幕轨 ${pick.Index}`,
-            embyIndex: pick.Index,
-          }
+          const lang = pick.Language ?? pick.Codec ?? ''
+          const title = pick.DisplayTitle ?? pick.Title ?? `字幕轨 ${pick.Index}`
+          rawSubsRef.current = [
+            ...rawSubsRef.current.filter((x) => x.embyIndex !== pick.Index),
+            { raw, lang, title, embyIndex: pick.Index, resX, resY, sig: subPrefSig(initStrip, initSize) },
+          ]
+          // 固定格式:统一思源黑体/底部居中,按片源真实分辨率适配字号与边距;
+          // 默认保留双语(日文原文小字在上、中文大字在下),可在「字」菜单实时切换与调字号
+          const content = toFixedFormatAss(raw, resX, resY, { stripBilingual: initStrip, sizePreset: initSize })
+          const file = new File([content], `subtitle-${pick.Index}.ass`, { type: 'text/plain;charset=utf-8' })
+          console.info(`[subtitle] 提取(固定格式 ${resX}x${resY}):轨 ${pick.Index} ${pick.Codec} ${Math.round(content.length / 1024)}KB`)
+          return { source: file, lang, title, embyIndex: pick.Index }
         } catch (e) {
           console.warn('[subtitle] 轨道提取失败,跳过', pick.Index, e)
           return null
@@ -410,26 +462,61 @@ export default function PlayerLite() {
       }),
     )
     const out = results.filter((x): x is NonNullable<typeof x> => x !== null)
-    // 菜单清单 + 初始优先轨(默认标记 > 中文 > 第一条)
     setSubMenuTracks(out.map((o) => ({ embyIndex: o.embyIndex, label: o.title })))
-    const best =
-      text.find((t) => t.IsDefault) ??
-      text.find((t) => (t.Language ?? '').toLowerCase().startsWith('zh')) ??
-      text[0]
-    preferredSubEmbyRef.current = best.Index
-    out.sort((a, b) => (a.embyIndex === best.Index ? -1 : b.embyIndex === best.Index ? 1 : 0))
+    let best: MediaStream | undefined
+    if (picked && !pickedGraphic) best = text.find((t) => t.Index === picked.Index)
+    if (!best && !pickedGraphic && !picked) {
+      best =
+        (ms.DefaultSubtitleStreamIndex != null
+          ? text.find((t) => t.Index === ms.DefaultSubtitleStreamIndex)
+          : undefined) ??
+        text.find((t) => t.IsDefault) ??
+        text.find((t) => (t.Language ?? '').toLowerCase().startsWith('zh')) ??
+        text[0]
+    }
+    if (!best && !pickedGraphic) best = text[0]
+    preferredSubEmbyRef.current = best ? best.Index : -1
+    if (best) out.sort((a, b) => (a.embyIndex === best!.Index ? -1 : b.embyIndex === best!.Index ? 1 : 0))
     return out
-  }, [api, itemId])
+  }, [api, itemId, sessionSubIndex])
+
+  // MediaStream 兜底模式没有 libmedia 内置字幕渲染器:从 rawSubsRef 生成固定 ASS 并解析为 DOM overlay cues
+  const applyFallbackSubTrack = useCallback((
+    embyIndex: number,
+    strip = getBilingualStripPref(),
+    size = getSubtitleSizePref(),
+  ) => {
+    const itemRaw = rawSubsRef.current.find((x) => x.embyIndex === embyIndex)
+    if (!itemRaw) {
+      fallbackSubCuesRef.current = []
+      return
+    }
+    const content = toFixedFormatAss(itemRaw.raw, itemRaw.resX, itemRaw.resY, {
+      stripBilingual: strip,
+      sizePreset: size,
+    })
+    itemRaw.sig = subPrefSig(strip, size)
+    fallbackSubCuesRef.current = parseFixedAssCues(content)
+    console.info('[subtitle] 软渲染字幕解析:', embyIndex, fallbackSubCuesRef.current.length, '条')
+  }, [])
 
   // 装载全部外挂字幕并捕获各自的内核流 id(逐个 diff),随后选中优先轨
   const attachSubtitles = useCallback(async () => {
     const player = playerRef.current
     const subs = extSubsLoadedRef.current
     if (!player || subs.length === 0) return
+    if (CAN_STREAM_RENDER) {
+      const wanted = preferredSubEmbyRef.current
+      applyFallbackSubTrack(wanted)
+      setSelectedSubEmby(wanted >= 0 ? wanted : null)
+      setSubOn(true)
+      console.info(`[subtitle] 外挂字幕已装载(MediaStream 软渲染):${subs.length} 条,当前轨 ${wanted}`)
+      return
+    }
     const snapSubIds = () =>
       new Set(
         (player.getStreams?.() ?? [])
-          .filter((x) => (x as { mediaType?: string }).mediaType === 'subtitle')
+          .filter((x) => String((x as { mediaType?: string }).mediaType ?? '').toLowerCase() === 'subtitle')
           .map((x) => (x as { id: number }).id),
       )
     const idOf = new Map<number, number>()
@@ -451,22 +538,99 @@ export default function PlayerLite() {
       known = nowIds
     }
     extSubStreamIdOfRef.current = idOf
-    const pid = idOf.get(preferredSubEmbyRef.current)
-    if (pid) {
-      setSelectedSubEmby(preferredSubEmbyRef.current)
-      await player.selectSubtitle(pid).catch(() => {})
+    const syncPreferred = async () => {
+      if (playerRef.current !== player) return
+      const wanted = preferredSubEmbyRef.current
+      // 读最新映射:热切换双语/字号后会更新 extSubStreamIdOfRef,避免旧 idOf 覆盖新流
+      const pid = extSubStreamIdOfRef.current.get(wanted)
+      if (!pid) return
+      // 播放器尚未进入 LOADED/PLAYING 等就绪态时跳过本次选轨，减少字幕渲染器未创建时的噪音
+      const st = player.getStatus?.()
+      if (!startedRef.current && (st === undefined || st < 4)) return
+      try {
+        setSelectedSubEmby(wanted)
+        // selectSubtitle 在尚无已选字幕流时会静默失败;这里按当前内核选中 id 补一次
+        if (Number(player.getSelectedSubtitleStreamId?.() ?? -1) !== pid) {
+          await player.selectSubtitle(pid).catch(() => {})
+        }
+      } catch { /* ignore */ }
     }
+    await syncPreferred()
+    // 起播时 avplayer 会按内置默认字幕重建字幕渲染器,可能覆盖刚选的外挂轨(表现为字幕乱码/串轨);
+    // 起播后短时间内多次把用户选择的轨对齐回来
+    ;[200, 600, 1200, 2000, 3500].forEach((d) => {
+      window.setTimeout(() => { void syncPreferred() }, d)
+    })
     console.info(`[subtitle] 外挂字幕已装载:${subs.length} 条,可选 ${idOf.size} 条`)
-  }, [])
+  }, [applyFallbackSubTrack])
 
-  // ---------- 创建官方 AVPlayer(一次) ----------
   // ---------- 创建官方 AVPlayer(一次) ----------
   useEffect(() => {
     if (!surfaceRef.current || playerRef.current) return
+    const wasmBaseUrl = new URL('wasm', WASM_BASE).href
+    console.info('[player] init AVPlayer env:', {
+      crossOriginIsolated: globalThis.crossOriginIsolated === true,
+      wasmBaseUrl,
+      useMSE: CAN_STREAM_RENDER ? false : useMseRef.current,
+      streamRender: CAN_STREAM_RENDER,
+    })
+    // 无 WebGL 兜底:container 传 MediaStream,libmedia 走 MediaStreamTrackGenerator +
+    // WritableStreamRender 输出 VideoFrame,再用 <video srcObject> 显示(不依赖 WebGL / MSE)
+    let container: HTMLDivElement | InstanceType<typeof globalThis.MediaStream> = surfaceRef.current
+    if (CAN_STREAM_RENDER) {
+      const stream = new globalThis.MediaStream()
+      mediaStreamRef.current = stream
+      const v = document.createElement('video')
+      v.autoplay = true
+      v.playsInline = true
+      v.muted = false
+      v.className = 'ui-stream-video'
+      v.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;z-index:1'
+      surfaceRef.current.appendChild(v)
+      streamVideoRef.current = v
+      let attachTimer: number | null = null
+      const stopAttachWatch = () => {
+        if (attachTimer !== null) {
+          window.clearInterval(attachTimer)
+          attachTimer = null
+        }
+        stream.removeEventListener('addtrack', attachStream)
+        streamAttachCleanupRef.current = null
+      }
+      const attachStream = () => {
+        if (v.srcObject) {
+          stopAttachWatch()
+          return
+        }
+        // 必须等 MediaStream 真正有轨道后再挂到 srcObject:
+        // 空 MediaStream 会让 Chromium/Edge 标签页的加载转圈一直不停
+        if (stream.getVideoTracks().length === 0) return
+        v.srcObject = stream
+        stopAttachWatch()
+        const p = v.play()
+        if (p) {
+          p.catch(() => {
+            // 自动播放策略拦截带声音播放时,降级静音先出画面,等用户手势再取消静音
+            v.muted = true
+            void v.play().catch(() => {})
+          })
+        }
+      }
+      stream.addEventListener('addtrack', attachStream)
+      // Chromium 里 MediaStream 的 addtrack 事件在跨线程/Generator 场景下不一定触发,补一个轻量轮询兜底
+      attachTimer = window.setInterval(attachStream, 100)
+      streamAttachCleanupRef.current = stopAttachWatch
+      attachStream()
+      container = stream
+    }
     const player = new AVPlayer({
-      container: surfaceRef.current,
-      // 官方能力透传:纯 AVPlayer 完整支持 findBestStream(AVPlayerUI 不透传,故弃用)
-      findBestStream: ((streams: Array<{ id?: number; index?: number }>, mediaType: number) => {
+      container: container as never,
+      // 指向自托管 public/wasm(格式 `<base>/decode/aac.wasm`),不传时 libmedia 默认去 jsdelivr CDN 拉
+      wasmBaseUrl,
+      findBestStream: ((
+        streams: Array<{ id?: number; index?: number; disposition?: number; attachedPic?: number }>,
+        mediaType: number,
+      ) => {
         console.info('[lite] findBestStream mediaType =', mediaType, 'streams =', streams.length)
         const proxies = (playerRef.current?.getStreams?.() ?? []) as unknown as Array<{
           id: number
@@ -474,11 +638,13 @@ export default function PlayerLite() {
         }>
         const cpOf = (id?: number) => proxies.find((x) => x.id === id)?.codecparProxy
         const pool = streams.filter((s) => {
+          // MP4 的封面图(MJPEG attached picture)也是 video 流:必须排除,
+          // 否则会被选成主视频去加载 mjpeg 解码器(还会导致无此 wasm 时整条链路失败)。
+          if (Number(s.attachedPic ?? 0) !== 0 || (Number(s.disposition ?? 0) & 1024) !== 0) return false
           const cp = cpOf(s.id)
           return cp ? Number(cp.codecType) === mediaType : false
         })
         if (mediaType === 1) {
-          // AAC 5.1 声道修复:无效声道(-1)用 Emby 元数据真实值,UNSPEC 补标准掩码
           const hintCh = (msRef.current?.MediaStreams ?? []).find((x) => x.Type === 'Audio')?.Channels ?? 0
           for (const s of pool) {
             const cp = cpOf(s.id) as
@@ -505,43 +671,53 @@ export default function PlayerLite() {
         return pool[0]
       }) as never,
       enableWorker: globalThis.crossOriginIsolated === true,
-      // 参照 Emby Direct Web 生产配置 + 实测回退:
-      // - enableWebGPU: false → 渲染兼容(不支持的内核上 WebGPU 尝试是纯浪费)
-      // - enableHardware/enableWebCodecs → wasm 管线内可用 WebCodecs 硬解
-      // - enableAudioWorklet 保持默认开启:实测关闭后非 Worklet 输出路径出电流声(爆音),
-      //   音频卡顿改用 audioWorkletBufferLength 调大缓解
       enableWebGPU: false,
       enableHardware: true,
       enableWebCodecs: true,
-      // preLoadTime 1s:出画最快,生产验证过(EDW 同款)
-      preLoadTime: 1,
-      // audioWorkletBufferLength 默认桌面 10/移动 20——官方注释:通信延迟大会音频卡顿,可调大。移动端提到 40
+      // 120 秒(2 分钟)预读:历史/已下载段由主线程内存缓存保留;
+      // 预读队列完整驻留 WASM 内存,2 分钟约比 60 秒多占 100MB+,但低于 180 秒的 1GB 峰值
+      preLoadTime: 120,
       audioWorkletBufferLength: coarsePointerRef.current ? 40 : 10,
-      // 规格 §6.1 强制 wasm 软解:不用 MSE 通道。
-      // 弱内核(部分安卓浏览器)的 MSE worker 会被系统掐死,残留 postMessage 调用直接崩;
-      // wasm + canvas + WebAudio 全程自渲染,状态自洽,移动端确定性最好
-      checkUseMSE: () => useMseRef.current,
+      checkUseMSE: () => (CAN_STREAM_RENDER ? false : useMseRef.current),
     } as never)
     playerRef.current = player
     ;(window as unknown as Record<string, unknown>).__litePlayer = player
     ;(window as unknown as Record<string, unknown>).__AVP = AVPlayer
   }, [])
 
-
-  // ---------- 用户手势恢复音频上下文(刷新后自动播放策略挂起 AudioContext 导致无声) ----------
+  // ---------- 用户手势恢复音频上下文 ----------
   const recoverAudioCtx = useCallback(() => {
     try {
       const AP = AVPlayer as unknown as { isAudioContextSuspended?: () => boolean; startAudioContext?: () => Promise<void> }
       const p = playerRef.current as unknown as { resume?: () => Promise<void> } | null
       const kick = async () => {
         if (AP.isAudioContextSuspended?.()) await AP.startAudioContext?.()
-        // 音频管线自身的恢复接口(刷新后管线可能停在暂停态)
         await p?.resume?.()
         await playerRef.current?.play().catch(() => {})
       }
       void kick()
     } catch { /* ignore */ }
   }, [])
+
+  // MediaStream 兜底模式:首帧前 <video> 先静音自动播放,任意用户手势后取消静音恢复声音
+  useEffect(() => {
+    if (!CAN_STREAM_RENDER) return
+    const unlock = () => {
+      const v = streamVideoRef.current
+      if (!v) return
+      if (v.muted) v.muted = false
+      if (v.paused) void v.play().catch(() => {})
+    }
+    document.addEventListener('pointerdown', unlock, { passive: true })
+    document.addEventListener('keydown', unlock)
+    document.addEventListener('touchstart', unlock, { passive: true })
+    return () => {
+      document.removeEventListener('pointerdown', unlock)
+      document.removeEventListener('keydown', unlock)
+      document.removeEventListener('touchstart', unlock)
+    }
+  }, [])
+
   useEffect(() => {
     if (status !== 'ready') return
     const onGesture = () => {
@@ -549,7 +725,6 @@ export default function PlayerLite() {
         audioRecoveringRef.current = true
         window.setTimeout(() => { audioRecoveringRef.current = false }, 900)
         recoverAudioCtx()
-        // 手势在场,恢复上下文后自动续播;音频时钟可能归零,重锚回挂起前位置
         window.setTimeout(() => {
           smartPlay()
           const pos = suspendPosRef.current
@@ -572,12 +747,11 @@ export default function PlayerLite() {
       document.removeEventListener('keydown', onGesture)
       document.removeEventListener('touchstart', onGesture)
     }
-  }, [status, recoverAudioCtx])
+  }, [status, recoverAudioCtx, smartPlay])
 
-  // ---------- 全局崩溃捕获:手机浏览器上渲染/解码异常时把原因直接显示在页面上 ----------
+  // ---------- 全局崩溃捕获 ----------
   useEffect(() => {
     const show = (msg: string) => reportFatal(msg)
-    // 这些是播放内核的良性噪音(初始化竞态/自动播放策略中断),不影响播放,不展示
     const BENIGN = [
       'player status is not loaded',
       'The play() request was interrupted',
@@ -587,12 +761,42 @@ export default function PlayerLite() {
       ' lock',
     ]
     const benign = (m: string) => BENIGN.some((p) => m.includes(p))
+    // MSE(原生 <video>)通道无法解码当前视频时(无 WebGL 降级后常见于 HEVC/不支持的封装):
+    // 不再叠加内核 JS 错误浮层,统一显示中性失败页;不裸匹配 NotSupportedError 以免误伤全屏/WakeLock 等异常
+    const isMseFatal = (m: string) =>
+      m.includes('appendBuffer') ||
+      m.includes('HTMLMediaElement.error') ||
+      m.includes('SourceBuffer') ||
+      (m.includes('MediaSource') && m.includes('NotSupportedError'))
+    const mseFatalHint = () => {
+      setStatus('error')
+      setErrText('播放失败:当前视频无法在浏览器中解码或容器无法解析,请点击重试或返回。')
+    }
     const onErr = (e: ErrorEvent) => {
-      if (e.message && !benign(e.message)) show('JS错误: ' + e.message)
+      if (!e.message) return
+      if (benign(e.message)) {
+        if (e.cancelable) e.preventDefault()
+        return
+      }
+      if (isMseFatal(e.message)) {
+        if (e.cancelable) e.preventDefault()
+        mseFatalHint()
+        return
+      }
+      show('JS错误: ' + e.message)
     }
     const onRej = (e: PromiseRejectionEvent) => {
       const m = String(e.reason?.message ?? e.reason)
-      if (!benign(m)) show('Promise拒绝: ' + m)
+      if (benign(m)) {
+        if (e.cancelable) e.preventDefault()
+        return
+      }
+      if (isMseFatal(m)) {
+        if (e.cancelable) e.preventDefault()
+        mseFatalHint()
+        return
+      }
+      show('Promise拒绝: ' + m)
     }
     window.addEventListener('error', onErr)
     window.addEventListener('unhandledrejection', onRej)
@@ -603,12 +807,11 @@ export default function PlayerLite() {
     }
   }, [])
 
-  // ---------- 生命周期事件绑定(一次) ----------
+  // ---------- 生命周期事件绑定(只绑定一次，避免重复注册监听器) ----------
   useEffect(() => {
     const player = playerRef.current
     if (!player) return
-    player.on(Events.ERROR, (...args: unknown[]) => {
-      // 内核 ERROR 不都是致命的(如 IO 重试、加载竞态):只记录到浮层,不打断播放
+    const onError = (...args: unknown[]) => {
       const e = args[1] ?? args[0]
       const msg = String((e as { message?: string })?.message ?? e).slice(0, 300)
       console.error('[player] libmedia ERROR', args)
@@ -616,19 +819,36 @@ export default function PlayerLite() {
         demuxErrCountRef.current += 1
         if (demuxErrCountRef.current >= 3) escalateRef.current('WASM 解封装连续失败')
       }
+      if (CAN_STREAM_RENDER) {
+        setStatus('error')
+        setErrText('播放失败:当前视频无法在浏览器中解码或容器无法解析,请点击重试或返回。')
+        return
+      }
       reportFatal('内核: ' + msg)
-    })
-    // 音频/首帧权威信号
-    player.on(Events.FIRST_AUDIO_RENDERED, () => { audioAliveRef.current = true; setAudioDead(false) })
-    player.on(Events.AUDIO_CONTEXT_RUNNING, () => { audioAliveRef.current = true; setAudioDead(false) })
-    player.on(Events.FIRST_VIDEO_RENDERED, () => setGotFirstFrame(true))
-    player.on(Events.LOADED, async () => {
+    }
+    const onFirstAudio = () => { audioAliveRef.current = true; setAudioDead(false) }
+    const onAudioRunning = () => { audioAliveRef.current = true; setAudioDead(false) }
+    const onFirstVideo = () => {
+      setGotFirstFrame(true)
+      // 首帧出来后再恢复真实音量，避免加载时声音比画面先出现
+      try {
+        player.setVolume(mutedRef.current ? 0 : volumeRef.current)
+      } catch { /* ignore */ }
+    }
+    const onLoaded = async () => {
       startedRef.current = true
       readyAtRef.current = Date.now()
       setStatus('ready')
       setStage('')
-      // 续播:仿 EDW 生产写法——先 await seek 定位 demuxer,再起播(不给"从 0 跑再跳"的机会);
-      // await 失败(部分设备 LOADED 瞬间不可 seek)才退到首帧后重试 + 2.5 秒自愈
+      // 首帧渲染前先临时静音，避免音频抢跑
+      try { player.setVolume(0) } catch { /* ignore */ }
+      // 兜底：若部分设备未触发 FIRST_VIDEO_RENDERED，3 秒后恢复音量
+      window.setTimeout(() => {
+        try {
+          player.setVolume(mutedRef.current ? 0 : volumeRef.current)
+        } catch { /* ignore */ }
+      }, 3000)
+
       const target = resumeSecRef.current
       resumeSecRef.current = 0
       if (target > 0) {
@@ -649,6 +869,12 @@ export default function PlayerLite() {
           await player.seek(BigInt(Math.round(target * 1000)))
           lastSeekDoneRef.current = Date.now()
           seekLockRef.current = { target, until: Date.now() + 6000 }
+          // 续播 seek 后重置缓存进度基线到目标位置
+          try {
+            const st = playerRef.current?.getStats?.()
+            bufBaseBytesRef.current = Number(st?.bufferReceiveBytes ?? 0)
+            bufBaseSecRef.current = target
+          } catch { /* ignore */ }
           setCur(target)
           verify()
         } catch {
@@ -662,15 +888,15 @@ export default function PlayerLite() {
             void player.seek(BigInt(Math.round(target * 1000))).catch(() => {})
             verify()
           }
-          player.on(Events.FIRST_VIDEO_RENDERED, () => applySeek())
+          player.one(Events.FIRST_VIDEO_RENDERED, () => applySeek())
           window.setTimeout(applySeek, 4000)
         }
       }
       smartPlay()
-    })
-    player.on(Events.PAUSED, () => { pausedRef.current = true; setPaused(true) })
-    player.on(Events.PLAYED, () => { pausedRef.current = false; setPaused(false) })
-    player.on(Events.TIME, () => {
+    }
+    const onPaused = () => { pausedRef.current = true; setPaused(true) }
+    const onPlayed = () => { pausedRef.current = false; setPaused(false) }
+    const onTime = () => {
       if (pausedRef.current) pausedRef.current = false
       try {
         const nowMs = Date.now()
@@ -679,22 +905,22 @@ export default function PlayerLite() {
         if (lock) {
           if (Math.abs(nowSec - lock.target) <= 2.5 || nowMs > lock.until) seekLockRef.current = null
           else {
-            // seek 追上之前,进度条与时间显示保持在目标位置(不回跳)
             setCur(lock.target)
             return
           }
         }
-        // 首帧检测:MSE 由浏览器解码(立即算出帧);wasm 软解等渲染帧率 >0 才算出画
         let st: { videoRenderFramerate?: unknown } | undefined
         try { st = player.getStats?.() } catch { /* ignore */ }
-        if (!gotFirstFrame) {
+        if (!gotFirstFrameRef.current) {
           try {
             const isMSE = !!surfaceRef.current?.querySelector('video')
-            if (isMSE || Number(st?.videoRenderFramerate ?? 0) > 0) setGotFirstFrame(true)
+            if (isMSE || Number(st?.videoRenderFramerate ?? 0) > 0) {
+              setGotFirstFrame(true)
+              player.setVolume(mutedRef.current ? 0 : volumeRef.current)
+            }
           } catch { /* ignore */ }
         }
-        // 软解卡顿升级采样:wasm 模式已出帧但帧率持续过低(~5 秒)→ 升级 MSE
-        if (!useMseRef.current && gotFirstFrame && !pausedRef.current && dur > 0) {
+        if (!useMseRef.current && gotFirstFrameRef.current && !pausedRef.current && durRef.current > 0) {
           const fps = Number(st?.videoRenderFramerate ?? 0)
           lowFpsTicksRef.current = fps > 0 && fps < 12 ? lowFpsTicksRef.current + 1 : 0
           if (lowFpsTicksRef.current >= 12) {
@@ -702,13 +928,11 @@ export default function PlayerLite() {
             escalateRef.current('软解帧率过低(' + fps.toFixed(1) + 'fps)')
           }
         }
-        // seek 后视频防活:6 秒内 seek 过且渲染帧率持续为 0(≥1.6s)→ 软重载自愈
-        // (部分内核 wasm demuxer seek 后报 demux error -2 且不再恢复)
         if (!pausedRef.current && nowMs - lastSeekDoneRef.current < 6000) {
           let vDead = false
           try {
-            const st = player.getStats?.()
-            vDead = Number(st?.videoRenderFramerate ?? 0) === 0
+            const st2 = player.getStats?.()
+            vDead = Number(st2?.videoRenderFramerate ?? 0) === 0
           } catch { /* ignore */ }
           vDeadCountRef.current = vDead ? vDeadCountRef.current + 1 : 0
           if (vDeadCountRef.current >= 4) {
@@ -716,21 +940,20 @@ export default function PlayerLite() {
             console.warn('[player] seek 后视频无渲染,软重载恢复')
             vDeadReloadCountRef.current += 1
             if (vDeadReloadCountRef.current >= 2) escalateRef.current('WASM 视频反复无渲染')
-            void hardReload(Number(player.currentTime ?? 0) / 1000)
+            void hardReloadRef.current(Number(player.currentTime ?? 0) / 1000)
             return
           }
         } else {
           vDeadCountRef.current = 0
         }
-        // 节流:时间事件 ~4Hz,整树重渲染在低端手机上会引发控制栏闪烁,限到 ~2.5Hz
         if (nowMs - lastUiTickRef.current < 400) return
         lastUiTickRef.current = nowMs
         setCur(nowSec)
         const d = player.getDuration()
         setDur(d > 0n ? Number(d) / 1000 : 0)
       } catch { /* ignore */ }
-    })
-    player.on(Events.ENDED, () => {
+    }
+    const onEnded = () => {
       void api.reportStopped({
         ItemId: itemId,
         MediaSourceId: msRef.current?.Id,
@@ -739,36 +962,46 @@ export default function PlayerLite() {
       }).catch(() => {})
       void api.markPlayed(itemId).catch(() => {})
       void (async () => {
-        if (!item || item.Type !== 'Episode' || !item.SeriesId || !item.SeasonId) return
+        const curItem = itemRef.current
+        if (!curItem || curItem.Type !== 'Episode' || !curItem.SeriesId || !curItem.SeasonId) return
         try {
-          const eps = await api.episodes(item.SeriesId, item.SeasonId)
-          const idx = eps.findIndex((x) => x.Id === item.Id)
+          const eps = await api.episodes(curItem.SeriesId, curItem.SeasonId)
+          const idx = eps.findIndex((x) => x.Id === curItem.Id)
           const next = eps.slice(idx + 1).find((x) => !x.UserData?.Played)
           if (next) navigate(`/play/${next.Id}`)
           else navigate(-1)
         } catch { navigate(-1) }
       })()
-    })
-  }, [api, itemId, item, navigate, gotFirstFrame])
+    }
+
+    player.on(Events.ERROR, onError)
+    player.on(Events.FIRST_AUDIO_RENDERED, onFirstAudio)
+    player.on(Events.AUDIO_CONTEXT_RUNNING, onAudioRunning)
+    player.on(Events.FIRST_VIDEO_RENDERED, onFirstVideo)
+    player.on(Events.LOADED, onLoaded)
+    player.on(Events.PAUSED, onPaused)
+    player.on(Events.PLAYED, onPlayed)
+    player.on(Events.TIME, onTime)
+    player.on(Events.ENDED, onEnded)
+
+    return () => {
+      player.off?.(Events.ERROR, onError)
+      player.off?.(Events.FIRST_AUDIO_RENDERED, onFirstAudio)
+      player.off?.(Events.AUDIO_CONTEXT_RUNNING, onAudioRunning)
+      player.off?.(Events.FIRST_VIDEO_RENDERED, onFirstVideo)
+      player.off?.(Events.LOADED, onLoaded)
+      player.off?.(Events.PAUSED, onPaused)
+      player.off?.(Events.PLAYED, onPlayed)
+      player.off?.(Events.TIME, onTime)
+      player.off?.(Events.ENDED, onEnded)
+    }
+  }, [api, itemId, navigate, smartPlay])
 
   // ---------- 初始化:媒体信息 + 播放决策 ----------
   useEffect(() => {
     let cancelled = false
-    setBilingualStripPref(getBilingualStripPref())
     ;(async () => {
       try {
-        // 手机浏览器(尤其部分国产浏览器)WebGL 被禁时视频无法渲染,提前给出明确提示
-        const glOk = (() => {
-          try {
-            const t = document.createElement('canvas')
-            return !!(t.getContext('webgl2') || t.getContext('webgl'))
-          } catch { return false }
-        })()
-        if (!glOk) {
-          setStatus('error')
-          setErrText('当前浏览器不支持 WebGL 视频渲染(部分安卓自带/加速浏览器常见)。请改用 Chrome,或在浏览器设置里关闭「云端加速/极速模式」,或切换「电脑版网页」后重试。')
-          return
-        }
         const it = await api.item(itemId)
         if (cancelled) return
         setItem(it)
@@ -780,17 +1013,14 @@ export default function PlayerLite() {
         const info = await api.playbackInfo(itemId, profile, 0, false, sessionMsId || undefined)
         if (cancelled) return
         playSessionRef.current = info.PlaySessionId
-        // 选定版本:会话指定 msId 优先,否则默认第一个
-        const chosen = (info.MediaSources ?? []).find((m) => m.Id === sessionMsId) ?? info.MediaSources?.[0]
-        if (chosen) msRef.current = chosen
-        const ms: MediaSource | undefined = info.MediaSources?.[0]
+        const ms: MediaSource | undefined =
+          (info.MediaSources ?? []).find((m) => m.Id === sessionMsId) ?? info.MediaSources?.[0]
         if (!ms) {
           setStatus('error')
           setErrText('服务器没有返回可用的媒体源')
           return
         }
         msRef.current = ms
-        // 字幕提取与视频加载并行:不阻塞起播,装载在 load 完成后进行
         extSubsPRef.current = prepareExternalSubs().catch(() => [])
         const container = (ms.Container ?? 'mp4').split(',')[0]
         const canDirect = ms.SupportsDirectPlay || ms.SupportsDirectStream
@@ -805,20 +1035,20 @@ export default function PlayerLite() {
         const audioLocal = isAudioLocallyDecodable(as?.Codec, false)
         const remuxUrl = (ms.DirectStreamUrl ?? ms.TranscodingUrl ?? '').trim()
         if (canDirect && !audioLocal && remuxUrl) {
-          const url = remuxUrl.startsWith('http') ? new URL(remuxUrl).pathname + new URL(remuxUrl).search : remuxUrl
-          const ext = (url.match(/\.(mkv|ts|m3u8|mp4)(?:$|\?)/i)?.[1] ?? 'mkv').toLowerCase()
-          setBadge('直连视频 · 音频转码')
-          setSrc({ url, kind: 'direct-stream', ext, audioTranscoded: true })
-          return
+          const url = resolveEmbyStreamUrl(api, remuxUrl)
+          if (url) {
+            const ext = (url.match(/\.(mkv|ts|m3u8|mp4)(?:$|\?)/i)?.[1] ?? 'mkv').toLowerCase()
+            setBadge(sessionRouteName || '直连视频 · 音频转码')
+            setSrc({ url, kind: 'direct-stream', ext, audioTranscoded: true })
+            return
+          }
         }
 
         if (canDirect) {
-          // 续播:历史位置 >10s 才跳转(短观看从头播);实际 seek 在首帧渲染后应用(LOADED 瞬间部分设备会静默失败)
           const pos = (it.UserData?.PlaybackPositionTicks ?? 0) / 10_000_000
           resumeSecRef.current = pos > 10 ? pos - 0.75 : 0
-          setBadge('直连')
+          setBadge(sessionRouteName || '直连')
           setSrc({
-            // 不带媒体扩展名:避开手机浏览器"媒体嗅探"弹出下载面板(嗅探器按 .mp4/.mkv 后缀抓)
             url: api.mediaUrl(`/emby/Videos/${itemId}/stream`, {
               Static: true,
               MediaSourceId: ms.Id,
@@ -828,15 +1058,15 @@ export default function PlayerLite() {
             ext: container,
           })
         } else {
-          const tUrl = ms.TranscodingUrl ?? ''
-          if (!tUrl) {
+          const url = resolveEmbyStreamUrl(api, ms.TranscodingUrl ?? '')
+          if (!url) {
             setStatus('error')
             setErrText('服务器未允许直连,也未提供转码链路')
             return
           }
-          const url = tUrl.startsWith('http') ? new URL(tUrl).pathname + new URL(tUrl).search : tUrl
-          setBadge('服务器转码')
-          setSrc({ url, kind: 'transcode', ext: tUrl.includes('.m3u8') ? 'm3u8' : (ms.Container ?? 'ts').toLowerCase() })
+          const ext = (url.match(/\.(mp4|mkv|ts|m3u8)(?:$|\?)/i)?.[1] ?? (ms.Container ?? 'ts')).toLowerCase()
+          setBadge(sessionRouteName || '服务器转码')
+          setSrc({ url, kind: 'transcode', ext })
         }
       } catch (e) {
         if (!cancelled) {
@@ -848,7 +1078,21 @@ export default function PlayerLite() {
     return () => {
       cancelled = true
     }
-  }, [api, itemId, navigate, profile, resolveNonce, sessionMsId])
+  }, [api, itemId, navigate, profile, resolveNonce, sessionMsId, sessionRouteName, prepareExternalSubs])
+
+  // ---------- MSE 兼容通道启动看门狗:无 WebGL 降级 MSE 后若一直无首帧,给出中性失败提示 ----------
+  useEffect(() => {
+    if (status !== 'ready' || gotFirstFrame || paused) return
+    if (!(useMseRef.current || srcRef.current?.kind === 'transcode' || !HAS_REAL_WEBGL)) return
+    const t = window.setTimeout(() => {
+      if (gotFirstFrameRef.current) return
+      const v = surfaceRef.current?.querySelector('video') as HTMLVideoElement | null
+      if (v && v.readyState >= 2 && v.videoWidth > 0) return
+      setStatus('error')
+      setErrText('播放失败:当前视频解码初始化超时,请点击重试或返回。')
+    }, 10000)
+    return () => window.clearTimeout(t)
+  }, [status, gotFirstFrame, paused])
 
   // ---------- 换源加载(官方 LoadOptions) ----------
   useEffect(() => {
@@ -859,13 +1103,45 @@ export default function PlayerLite() {
     ;(async () => {
       try {
         setStage('正在建立播放链路…')
-        // 视频加载立即开始;字幕提取已在初始化时并行启动,起播后挂载
+        // 兼容回退/换源时旧实例可能仍处于 PLAYING/LOADING 等状态,libmedia 要求先 stop 再 load
+        try {
+          if (Number(player.getStatus?.() ?? 0) !== 0) await player.stop(true)
+        } catch { /* ignore */ }
         const v0 = (msRef.current?.MediaStreams ?? []).find((x) => x.Type === 'Video')
         const br = v0?.BitRate ?? 0
         const preload = Math.min(64 * 1024 * 1024, Math.max(8 * 1024 * 1024, Math.round((br / 8) * 20)))
-        await player.load(src.url, {
+        const headers = api.streamHeaders()
+        // 直连静态文件走主线程内存缓存 Loader:seek 后已下载区间可复用,不再整段重下;
+        // HLS 转码/分片流仍走 libmedia 内置拉流。
+        const prevLoader = cacheLoaderRef.current
+        if (prevLoader) {
+          cacheLoaderRef.current = null
+          void prevLoader.stop().catch(() => {})
+        }
+        let loadSource: string | MemoryCacheIOLoader = src.url
+        if (src.kind === 'direct') {
+          try {
+            const loader = new MemoryCacheIOLoader({
+              url: src.url,
+              headers,
+              ext: src.ext || (msRef.current?.Container ?? 'mp4').split(',')[0] || 'mp4',
+              prefetchBytes: Math.min(32 * 1024 * 1024, preload),
+              maxCacheBytes: pickMemoryCacheBudget(),
+              retryCount: 10,
+              retryInterval: 500,
+            })
+            cacheLoaderRef.current = loader
+            loadSource = loader
+            liveRxRef.current = null
+            setCacheSegs([])
+          } catch (e) {
+            console.warn('[cache-io] 初始化失败,回退内置拉流', e)
+          }
+        }
+        await player.load(loadSource as never, {
           ...(src.ext ? { ext: src.ext } : {}),
           ...(src.kind === 'direct' ? { maxProbeDuration: 15 } : {}),
+          http: { headers },
           ioLoaderOptions: {
             preload,
             retryCount: 30,
@@ -881,14 +1157,13 @@ export default function PlayerLite() {
             mediaType: string
             codecparProxy?: { channels?: unknown }
           }>
-          const auds = streams.filter((x) => x.mediaType === 'audio')
+          const auds = streams.filter((x) => String(x.mediaType ?? '').toLowerCase() === 'audio')
           setAudioTracks(auds.map((a, i) => ({
             id: a.id,
             label: `音轨 ${i + 1}${a.codecparProxy?.channels ? ` ${String(a.codecparProxy.channels)}ch` : ''}`,
           })))
           setSelectedAudioId(Number(playerRef.current?.getSelectedAudioStreamId?.() ?? -1))
         } catch { /* ignore */ }
-        // 字幕装载:不阻塞视频,ready 后尽快挂上
         WASM_VDEC_USED.clear()
         const subs = await (extSubsPRef.current ?? Promise.resolve([]))
         if (cancelled) return
@@ -904,8 +1179,7 @@ export default function PlayerLite() {
     return () => {
       cancelled = true
     }
-  }, [src, prepareExternalSubs, attachSubtitles])
-
+  }, [src, attachSubtitles, api])
 
   // 卸载:停止上报 + 销毁
   useEffect(() => {
@@ -922,9 +1196,39 @@ export default function PlayerLite() {
           })
           .catch(() => {})
       } catch { /* ignore */ }
-      void player?.destroy().catch(() => {})
+      // 主动释放播放器 canvas 的 WebGL 上下文:libmedia 自身不释放,反复进出播放页会耗尽
+      // 浏览器 WebGL 上下文配额(Edge 上表现为后续播放引擎初始化失败/误判不支持 WebGL)
+      try {
+        const canvases = Array.from(surfaceRef.current?.querySelectorAll('canvas') ?? [])
+        for (const cv of canvases) {
+          try {
+            const gl = (cv.getContext('webgl2') || cv.getContext('webgl')) as
+              | (WebGLRenderingContext & { getExtension?: (name: string) => { loseContext?: () => void } | null })
+              | null
+            gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.()
+          } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
+      try {
+        void cacheLoaderRef.current?.stop().catch(() => {})
+      } catch { /* ignore */ }
+      cacheLoaderRef.current = null
+      void destroyPlayerAndRelease(player).catch(() => {})
+      try {
+        streamAttachCleanupRef.current?.()
+        mediaStreamRef.current?.getTracks().forEach((t) => t.stop())
+      } catch { /* ignore */ }
+      streamAttachCleanupRef.current = null
+      mediaStreamRef.current = null
+      streamVideoRef.current?.remove()
+      streamVideoRef.current = null
       playerRef.current = null
       extSubsPRef.current = null
+      // 清掉调试用的全局引用,避免离开播放页后旧的 AVPlayer/WASM 对象被挂在 window 上无法释放
+      try {
+        const w = window as unknown as Record<string, unknown>
+        if (w.__litePlayer === player) w.__litePlayer = null
+      } catch { /* ignore */ }
     }
   }, [api, itemId])
 
@@ -934,34 +1238,92 @@ export default function PlayerLite() {
     void registerFontFaces()
   }, [status])
 
-  // ---------- 字幕装载(仅无文本轨时):内嵌 PGS 中文优先 → libmedia 原生渲染 ----------
-  // 文本轨由 prepareExternalSubs + attachSubtitles 全轨装载,UHD 式菜单自选;不再走 JASSUB 双系统
+  // ---------- 字幕容器对齐实际视频画面矩形(解决非全屏上下黑边时字幕乱跳) ----------
+  const syncOverlayRect = useCallback(() => {
+    const surface = surfaceRef.current
+    if (!surface) return
+    const rect = surface.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+
+    const v = msRef.current?.MediaStreams?.find((x) => x.Type === 'Video')
+    const vw = v?.Width || 16
+    const vh = v?.Height || 9
+    const containerRatio = rect.width / rect.height
+    const videoRatio = vw / vh
+
+    let w = rect.width
+    let h = rect.height
+    let left = 0
+    let top = 0
+    if (containerRatio > videoRatio) {
+      w = rect.height * videoRatio
+      left = (rect.width - w) / 2
+    } else {
+      h = rect.width / videoRatio
+      top = (rect.height - h) / 2
+    }
+
+    const assBox = surface.querySelector('.ASS-box') as HTMLElement | null
+    if (assBox) {
+      assBox.style.position = 'absolute'
+      assBox.style.left = `${left}px`
+      assBox.style.top = `${top}px`
+      assBox.style.width = `${w}px`
+      assBox.style.height = `${h}px`
+      assBox.style.right = 'auto'
+      assBox.style.bottom = 'auto'
+      assBox.style.pointerEvents = 'none'
+    }
+  }, [])
+
+  useEffect(() => {
+    if (status !== 'ready') return
+    syncOverlayRect()
+    window.addEventListener('resize', syncOverlayRect)
+    document.addEventListener('fullscreenchange', syncOverlayRect)
+    const mo = new MutationObserver(() => syncOverlayRect())
+    if (surfaceRef.current) {
+      mo.observe(surfaceRef.current, { childList: true, subtree: true })
+    }
+    return () => {
+      window.removeEventListener('resize', syncOverlayRect)
+      document.removeEventListener('fullscreenchange', syncOverlayRect)
+      mo.disconnect()
+    }
+  }, [status, gotFirstFrame, forceLandscape, syncOverlayRect])
+
+  // ---------- 位图字幕(PGS/DVDSUB 等)原生渲染 ----------
   useEffect(() => {
     if (status !== 'ready') return
     const t = setTimeout(async () => {
       const player = playerRef.current
       const ms = msRef.current
       if (!player || !ms) return
+      const GRAPHIC = ['pgs', 'pgssub', 'dvdsub', 'sup', 'dvbsub']
       const all = (ms.MediaStreams ?? []).filter((x) => x.Type === 'Subtitle')
-      const textSubs = all.filter((x) => !['pgs', 'pgssub', 'dvdsub', 'sup', 'dvbsub'].includes((x.Codec ?? '').toLowerCase()))
-      if (textSubs.length > 0) return // 有文本轨:全轨选择器已接管
-      const pgs = all.find((x) => (x.Language ?? '').toLowerCase().startsWith('zh')) ?? all[0]
-      if (!pgs) return
+      const textSubs = all.filter((x) => !GRAPHIC.includes((x.Codec ?? '').toLowerCase()))
+      const picked = sessionSubIndex != null ? all.find((x) => x.Index === sessionSubIndex) : undefined
+      let targetSub: MediaStream | undefined
+      if (picked && GRAPHIC.includes((picked.Codec ?? '').toLowerCase())) {
+        targetSub = picked
+      } else if (!picked && textSubs.length === 0) {
+        targetSub = all.find((x) => (x.Language ?? '').toLowerCase().startsWith('zh')) ?? all[0]
+      }
+      if (!targetSub) return
       try {
         const streams = (player.getStreams?.() ?? []) as unknown as Array<{ id: number; index?: number }>
-        const target = streams.find((s) => Number(s.index) === pgs.Index)
+        const target = streams.find((s) => Number(s.index) === targetSub.Index)
         if (target) {
           await player.selectSubtitle(target.id).catch(() => {})
           player.setSubtitleEnable(true)
-          console.info(`[subtitle] 位图字幕轨已选:轨 ${pgs.Index}`)
+          setSelectedSubEmby(targetSub.Index)
+          setSubOn(true)
+          console.info(`[subtitle] 位图字幕轨已选:轨 ${targetSub.Index}`)
         }
       } catch { /* ignore */ }
     }, 800)
     return () => clearTimeout(t)
-  }, [status, itemId])
-
-  const wakeLockSentinel: WakeLockSentinel | null = null
-  void wakeLockSentinel
+  }, [status, itemId, sessionSubIndex])
 
   // ---------- 进度上报(开始 + 每 10 秒) ----------
   useEffect(() => {
@@ -974,7 +1336,6 @@ export default function PlayerLite() {
         CanSeek: true,
       })
       .catch(() => {})
-    // 就绪后 2.5 秒回写一次正确进度:自愈历史坏数据(如被写成 29.5 小时的位置)
     const heal = setTimeout(() => {
       const player = playerRef.current
       if (!player) return
@@ -1012,8 +1373,6 @@ export default function PlayerLite() {
   }, [status, api, itemId])
 
   // ---------- 看门狗:视频/音频停滞 ----------
-  // 重载恢复:load 会清掉外挂字幕,必须重新挂载,否则字幕退回内嵌渲染(样式/对位与主链路不一致)
-  const reloadingRef = useRef(false)
   const hardReload = useCallback(async (atSec: number) => {
     const player = playerRef.current
     if (!player || !srcRef.current) return
@@ -1024,11 +1383,13 @@ export default function PlayerLite() {
     setStage('正在恢复播放…')
     try {
       WASM_VDEC_USED.clear()
-      await player.load(srcRef.current.url, { ext: srcRef.current.ext } as never)
+      await player.load(srcRef.current.url, {
+        ext: srcRef.current.ext,
+        http: { headers: api.streamHeaders() },
+      } as never)
       await attachSubtitles()
       if (atSec > 0) {
         void player.seek(BigInt(Math.round(atSec * 1000))).catch(() => {})
-        // 软重载后的 seek 同样校验一次(MSE 升级后的重协商窗口可能吞掉首次 seek)
         window.setTimeout(() => {
           const p = playerRef.current
           if (!p || reloadingRef.current) return
@@ -1043,8 +1404,8 @@ export default function PlayerLite() {
     } catch { /* 失败则等下个周期再试 */ } finally {
       reloadingRef.current = false
     }
-  }, [attachSubtitles, smartPlay])
-
+  }, [attachSubtitles, smartPlay, api])
+  hardReloadRef.current = hardReload
 
   useEffect(() => {
     if (status !== 'ready') return
@@ -1067,7 +1428,6 @@ export default function PlayerLite() {
         stall.lastSec = sec
         stall.lastTs = now
       }
-      // 音频异常兜底:上下文在跑、非暂停,但 5 分钟迟迟无 FIRST_AUDIO_RENDERED(管线真死)→ 软重载
       const hasAudio = (msRef.current?.MediaStreams?.some((x) => x.Type === 'Audio')) ?? false
       if (hasAudio && !audioAliveRef.current && !pausedRef.current && now - readyAtRef.current > 300_000 && now - audio.lastAt > 60_000) {
         audio.lastAt = now
@@ -1077,7 +1437,6 @@ export default function PlayerLite() {
     }, 1000)
     return () => clearInterval(timer)
   }, [status, src, hardReload])
-
 
   // ---------- 控制处理 ----------
   const togglePlay = useCallback(() => {
@@ -1095,25 +1454,32 @@ export default function PlayerLite() {
   }, [])
 
   const seekCoalesceRef = useRef<{ at: number; timer?: number }>({ at: 0 })
-  const lastSeekDoneRef = useRef(0)
   const commitSeek = useCallback((targetSec: number) => {
     const target = Math.max(0, Math.min(targetSec, dur || targetSec))
     seekLockRef.current = { target, until: Date.now() + 6000 }
+    // 记录 seek 基线的已读字节数,缓存进度从新位置重新折算
+    try {
+      const st = playerRef.current?.getStats?.()
+      bufBaseBytesRef.current = Number(st?.bufferReceiveBytes ?? 0)
+      bufBaseSecRef.current = target
+    } catch { /* ignore */ }
     setCur(target)
     const doSeek = () => {
       const player = playerRef.current
       if (!player) return
-      // 软重载进行中或时长未知时跳过本次 seek(用户再点一次即可)
-      if (reloadingRef.current || !dur) {
-        return
-      }
+      if (reloadingRef.current || !dur) return
       try {
         lastSeekDoneRef.current = Date.now()
-        void player.seek(BigInt(Math.round(target * 1000))).catch(() => {})
+        void player.seek(BigInt(Math.round(target * 1000))).then(() => {
+          // seek 完成后重新落基线,避免 seek 过程中旧位置已读字节算进新缓存段
+          try {
+            const st = playerRef.current?.getStats?.()
+            bufBaseBytesRef.current = Number(st?.bufferReceiveBytes ?? 0)
+            bufBaseSecRef.current = target
+          } catch { /* ignore */ }
+        }).catch(() => {})
       } catch { /* 忽略,用户可重试 */ }
     }
-    // 连击合并:350ms 内的连续 seek(双击快进/键盘连按/拖动)只执行最后一次,
-    // 高频 seek 会把 wasm 解码器打进出错状态(音轨掉/字幕乱)
     const now = Date.now()
     if (now - seekCoalesceRef.current.at < 350) {
       seekCoalesceRef.current.at = now
@@ -1127,13 +1493,10 @@ export default function PlayerLite() {
     seekCoalesceRef.current.at = now
     doSeek()
   }, [dur])
+
   const seekBy = useCallback((delta: number) => {
     commitSeek(Math.max(0, Math.min(dur || 1e9, cur + delta)))
   }, [commitSeek, cur, dur])
-
-  const seekTo = useCallback((sec: number) => {
-    commitSeek(sec)
-  }, [commitSeek])
 
   const changeVolume = useCallback((v: number) => {
     const player = playerRef.current
@@ -1161,14 +1524,47 @@ export default function PlayerLite() {
   const changeRate = useCallback((r: number) => {
     const player = playerRef.current
     if (!player) return
+    rateRef.current = r
     player.setPlaybackRate(r)
     setRate(r)
   }, [])
 
+  const startBoost = useCallback(() => {
+    const player = playerRef.current
+    if (!player || boostRef.current) return
+    boostRef.current = true
+    preBoostRateRef.current = rateRef.current || 1
+    player.setPlaybackRate(TEMP_RATE)
+    setRate(TEMP_RATE)
+    setBoost(true)
+  }, [])
 
+  const endBoost = useCallback(() => {
+    if (!boostRef.current) return
+    boostRef.current = false
+    const player = playerRef.current
+    const r = preBoostRateRef.current || 1
+    rateRef.current = r
+    if (player) player.setPlaybackRate(r)
+    setRate(r)
+    setBoost(false)
+  }, [])
 
-  // 尝试锁定横屏:部分内核在全屏未完全落定时会 cancel lock,失败按 250/500/750/1000ms 重试,
-  // 全部失败则降级为 CSS 旋转 90° 模拟横屏(B 站移动端同款兜底)
+  const kickResize = useCallback(() => {
+    ;[60, 300, 800, 1500, 2500].forEach((d) => {
+      window.setTimeout(() => {
+        try { window.dispatchEvent(new Event('resize')) } catch { /* ignore */ }
+        try {
+          const rect = surfaceRef.current?.getBoundingClientRect()
+          if (rect && rect.width > 0 && rect.height > 0) {
+            playerRef.current?.resize(Math.round(rect.width), Math.round(rect.height))
+          }
+          syncOverlayRect()
+        } catch { /* ignore */ }
+      }, d)
+    })
+  }, [syncOverlayRect])
+
   const tryLockLandscape = useCallback((attempt: number) => {
     const so = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }
     if (!so?.lock) {
@@ -1185,33 +1581,15 @@ export default function PlayerLite() {
         const t = window.setTimeout(() => tryLockLandscape(attempt + 1), 250 * (attempt + 1))
         orientRetryRef.current.push(t)
       })
-  }, [])
+  }, [kickResize])
 
   const clearOrientRetry = useCallback(() => {
     orientRetryRef.current.forEach((t) => window.clearTimeout(t))
     orientRetryRef.current = []
   }, [])
 
-  // CSS 旋转/全屏切换不会自动触发 resize,内核(libmedia)会按旧尺寸摆视频面导致画面被拉扁;
-  // 在数百毫秒内多次补发 resize 强制重算
-  const kickResize = useCallback(() => {
-    ;[60, 300, 800, 1500, 2500].forEach((d) => {
-      window.setTimeout(() => {
-        try { window.dispatchEvent(new Event('resize')) } catch { /* ignore */ }
-        try {
-          // 直接调用内核 resize:全屏/旋转后按容器实时尺寸重算视频面(修复画面条)
-          const rect = surfaceRef.current?.getBoundingClientRect()
-          if (rect && rect.width > 0 && rect.height > 0) {
-            playerRef.current?.resize(Math.round(rect.width), Math.round(rect.height))
-          }
-        } catch { /* ignore */ }
-      }, d)
-    })
-  }, [])
-
-  // 设备自适应升级:MSE 兼容通道。关键:不复用旧 URL/旧 PlaySession(可能已失效),
-  // 而是完整重新 resolve(全新会话)+ 从实时位置续播
   const escalateToMSE = useCallback((reason: string) => {
+    if (CAN_STREAM_RENDER) return
     if (useMseRef.current) return
     useMseRef.current = true
     demuxErrCountRef.current = 0
@@ -1241,8 +1619,6 @@ export default function PlayerLite() {
         return
       }
       Promise.resolve(req()).then(() => {
-        // 手机上进入全屏自动横屏;锁定失败自动降级 CSS 模拟横屏
-        // 注意:进全屏不做软重载——会和内核自身全屏 resize 处理撞车(worker 已销毁仍被 postMessage)
         tryLockLandscape(0)
         kickResize()
       }).catch((e: unknown) => {
@@ -1265,8 +1641,6 @@ export default function PlayerLite() {
     }
   }, [])
 
-  // 自动隐藏控制栏:桌面 3 秒 / 触屏 8 秒无操作隐藏,暂停时常显
-  // 注意:触屏下 touchstart 不能无条件唤醒,否则与 surface 单击"取反"叠加成"闪现即消失"
   const armHide = useCallback(() => {
     const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
@@ -1274,7 +1648,7 @@ export default function PlayerLite() {
       if (!pausedRef.current) setShowControls(false)
     }, coarse ? 8000 : 3000)
   }, [])
-  // ---------- 移动端手势(B 站交互:双击快进退/长按倍速/拖动亮度音量/横向 scrub) ----------
+
   useEffect(() => {
     if (status !== 'ready') return
     const surface = surfaceRef.current
@@ -1292,8 +1666,8 @@ export default function PlayerLite() {
         else if (zone === 'r') { commitSeek(Math.min(dur || 1e9, cur + 10)); flashSeek('r') }
         else togglePlay()
       },
-      onLongPressStart: () => changeRate(TEMP_RATE),
-      onLongPressEnd: () => changeRate(1),
+      onLongPressStart: () => startBoost(),
+      onLongPressEnd: () => endBoost(),
       onVolume: (f) => { playerRef.current?.setVolume(f); setVolume(f); setMuted(f === 0) },
       onBrightness: () => { /* 亮度遮罩由手势模块内部渲染 */ },
       onScrubPreview: (deltaSec) => setCur(Math.max(0, Math.min(dur || 1e9, cur + deltaSec))),
@@ -1301,9 +1675,8 @@ export default function PlayerLite() {
       getVolume: () => volume,
     })
     return detach
-  }, [status, armHide, cur, dur, commitSeek, changeRate, volume])
+  }, [status, armHide, cur, dur, commitSeek, startBoost, endBoost, volume, togglePlay, flashSeek])
 
-  // ---------- Wake Lock:播放中防熄屏,后台回来重取 ----------
   useEffect(() => {
     if (status !== 'ready') return
     let lock: WakeLockSentinel | null = null
@@ -1324,25 +1697,109 @@ export default function PlayerLite() {
       document.removeEventListener('visibilitychange', onVis)
     }
   }, [status])
+
+  // 按新的「双语/仅中文 + 字号」偏好重新生成某条文本字幕轨并装载为新内核流
+  const swapTrackSub = useCallback(async (embyIndex: number, nextStrip: boolean, nextSize: SubtitleSizePreset): Promise<number | null> => {
+    if (CAN_STREAM_RENDER) {
+      applyFallbackSubTrack(embyIndex, nextStrip, nextSize)
+      return 0
+    }
+    const player = playerRef.current
+    const itemRaw = rawSubsRef.current.find((x) => x.embyIndex === embyIndex)
+    if (!player || !itemRaw) return null
+    const content = toFixedFormatAss(itemRaw.raw, itemRaw.resX, itemRaw.resY, {
+      stripBilingual: nextStrip,
+      sizePreset: nextSize,
+    })
+    const file = new File([content], `subtitle-${embyIndex}-${nextStrip ? 'cn' : 'bi'}-${nextSize}.ass`, {
+      type: 'text/plain;charset=utf-8',
+    })
+    const snap = () =>
+      new Set(
+        (player.getStreams?.() ?? [])
+          .filter((x) => String((x as { mediaType?: string }).mediaType ?? '').toLowerCase() === 'subtitle')
+          .map((x) => (x as { id: number }).id),
+      )
+    const before = snap()
+    try {
+      await player.loadExternalSubtitle({ source: file, lang: itemRaw.lang, title: itemRaw.title })
+      const after = snap()
+      const newId = [...after].find((id) => !before.has(id))
+      if (newId === undefined) return null
+      extSubStreamIdOfRef.current.set(embyIndex, newId)
+      itemRaw.sig = subPrefSig(nextStrip, nextSize)
+      return newId
+    } catch (e) {
+      console.warn('[subtitle] 偏好热切换失败', e)
+      return null
+    }
+  }, [applyFallbackSubTrack])
+
+  const reloadSubPrefs = useCallback(async (nextStrip: boolean, nextSize: SubtitleSizePreset) => {
+    setBilingualStripPref(nextStrip)
+    setSubtitleSizePref(nextSize)
+    setStripBilingual(nextStrip)
+    setSubSize(nextSize)
+    if (CAN_STREAM_RENDER) {
+      const cur = preferredSubEmbyRef.current
+      if (cur >= 0) applyFallbackSubTrack(cur, nextStrip, nextSize)
+      setSubOn(true)
+      armHide()
+      return
+    }
+    const player = playerRef.current
+    if (!player) return
+    const newId = await swapTrackSub(preferredSubEmbyRef.current, nextStrip, nextSize)
+    if (newId !== null) {
+      player.setSubtitleEnable(true)
+      setSubOn(true)
+      await player.selectSubtitle(newId).catch(() => {})
+    }
+    armHide()
+  }, [armHide, swapTrackSub, applyFallbackSubTrack])
+
   const pickSubTrack = useCallback((embyIndex: number) => {
     const player = playerRef.current
     if (!player) return
-    const sid = extSubStreamIdOfRef.current.get(embyIndex)
-    setSelectedSubEmby(embyIndex)
-    setSubOn(true)
-    preferredSubEmbyRef.current = embyIndex
-    player.setSubtitleEnable(true)
-    if (sid) void player.selectSubtitle(sid).catch(() => {})
-    setOpenMenu(null)
-    armHide()
-  }, [armHide])
+    if (CAN_STREAM_RENDER) {
+      preferredSubEmbyRef.current = embyIndex
+      applyFallbackSubTrack(embyIndex)
+      setSelectedSubEmby(embyIndex)
+      setSubOn(true)
+      setOpenMenu(null)
+      armHide()
+      return
+    }
+    const applyTrack = (sid: number | undefined) => {
+      setSelectedSubEmby(embyIndex)
+      setSubOn(true)
+      preferredSubEmbyRef.current = embyIndex
+      player.setSubtitleEnable(true)
+      if (sid !== undefined) void player.selectSubtitle(sid).catch(() => {})
+      setOpenMenu(null)
+      armHide()
+    }
+    const itemRaw = rawSubsRef.current.find((x) => x.embyIndex === embyIndex)
+    const curSig = subPrefSig(getBilingualStripPref(), getSubtitleSizePref())
+    // 该轨是按旧偏好生成的:先按当前偏好重新生成并装载新流,再选中
+    if (itemRaw && itemRaw.sig !== curSig) {
+      void (async () => {
+        const newId = await swapTrackSub(embyIndex, getBilingualStripPref(), getSubtitleSizePref())
+        if (newId !== null) applyTrack(newId)
+        else applyTrack(extSubStreamIdOfRef.current.get(embyIndex))
+      })()
+      return
+    }
+    applyTrack(extSubStreamIdOfRef.current.get(embyIndex))
+  }, [armHide, swapTrackSub, applyFallbackSubTrack])
 
   const closeSub = useCallback(() => {
-    playerRef.current?.setSubtitleEnable(false)
+    if (!CAN_STREAM_RENDER) playerRef.current?.setSubtitleEnable(false)
     setSubOn(false)
     setOpenMenu(null)
     armHide()
   }, [armHide])
+
   useEffect(() => {
     const wake = () => {
       setShowControls(true)
@@ -1353,7 +1810,6 @@ export default function PlayerLite() {
     const coarseDev = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
     const onMove = () => wake()
     const onTouch = (e: TouchEvent) => {
-      // 触屏:点到控制栏/顶栏才保持显示;点视频区由 surface onClick 接管显隐
       const t = e.target as HTMLElement | null
       if (t?.closest('.ui-controls, .ui-top')) wake()
     }
@@ -1374,9 +1830,101 @@ export default function PlayerLite() {
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`
   }
 
-  const playedPct = dur > 0 ? Math.min(100, (cur / dur) * 100) : 0
+  // 右上角实时下载速度 + 进度条缓存进度(独立于统计面板,始终每秒采样一次)
+  useEffect(() => {
+    if (status !== 'ready') {
+      liveRxRef.current = null
+      setLiveRateText('↓ 0 KB/s')
+      setBufPct(0)
+      setCacheSegs([])
+      return
+    }
+    const collect = () => {
+      const ui = playerRef.current
+      const now = performance.now()
+      const ms = msRef.current
+      const d = durRef.current
+      const size = Number(ms?.Size ?? 0)
+      const streams = ms?.MediaStreams ?? []
+      const bitrate = streams.reduce((acc, x) => acc + Number((x as { BitRate?: number }).BitRate ?? 0), 0)
+      const bytesPerSec = size > 0 ? size / d : bitrate > 0 ? bitrate / 8 : 0
 
-  // ---------- 播放链路统计(打开时持续采样,长久保活) ----------
+      // ---------- 内存缓存 Loader:真实网络速率 + 多段缓存区间 ----------
+      const loader = cacheLoaderRef.current
+      if (loader) {
+        const netBytes = loader.getNetBytes()
+        const prev = liveRxRef.current
+        let bps = 0
+        if (prev && prev.loader === loader && now > prev.t && netBytes >= prev.bytes) {
+          bps = (netBytes - prev.bytes) / ((now - prev.t) / 1000)
+        }
+        liveRxRef.current = { bytes: netBytes, t: now, loader }
+        setLiveRateText(formatRateText(bps))
+        setBufPct(0)
+
+        if (!(d > 0)) {
+          setCacheSegs([])
+          return
+        }
+        const totalBytes = size > 0 ? size : bytesPerSec > 0 ? bytesPerSec * d : 0
+        const raw = loader.getCachedRanges()
+        if (totalBytes > 0 && raw.length) {
+          const segs: Array<{ l: number; w: number }> = []
+          for (const r of raw) {
+            const l = Math.max(0, Math.min(1000, Math.round((r.start / totalBytes) * 1000)))
+            const e = Math.max(0, Math.min(1000, Math.round((r.end / totalBytes) * 1000)))
+            if (e <= l) continue
+            const last = segs[segs.length - 1]
+            if (last && l <= last.l + last.w + 1) {
+              last.w = Math.max(last.l + last.w, e) - last.l
+            } else if (segs.length < 120) {
+              segs.push({ l, w: e - l })
+            }
+          }
+          setCacheSegs(segs)
+        } else {
+          setCacheSegs([])
+        }
+        return
+      }
+
+      // ---------- 回退路径(libmedia 内置 FetchIOLoader:HLS/转码等) ----------
+      const st = ui?.getStats?.()
+      const rx = Number(st?.bufferReceiveBytes ?? 0)
+      const prev = liveRxRef.current
+      let bps = 0
+      if (prev && prev.loader == null && now > prev.t && rx >= prev.bytes) {
+        bps = (rx - prev.bytes) / ((now - prev.t) / 1000)
+      }
+      liveRxRef.current = { bytes: rx, t: now, loader: null }
+      setLiveRateText(formatRateText(bps))
+      setCacheSegs([])
+
+      // 缓存进度(下载/解封装已读到的位置):
+      // 优先用 MediaSource.Size 折算时间位置;没有 Size 时用视频+音频码率估算
+      if (!(d > 0)) {
+        setBufPct(0)
+        return
+      }
+      let bufferedSec = 0
+      if (bytesPerSec > 0) {
+        bufferedSec = bufBaseSecRef.current + Math.max(0, rx - bufBaseBytesRef.current) / bytesPerSec
+      } else {
+        // 兜底:MSE 原生 <video> 的 buffered 区间
+        const v = surfaceRef.current?.querySelector('video') as HTMLVideoElement | null
+        if (v && v.buffered?.length) {
+          try { bufferedSec = v.buffered.end(v.buffered.length - 1) } catch { bufferedSec = 0 }
+        }
+      }
+      const c = Number(ui?.currentTime ?? 0) / 1000
+      const end = Math.max(c, Math.min(d, bufferedSec))
+      setBufPct(Math.min(1000, Math.round((end / d) * 1000)))
+    }
+    collect()
+    const t = window.setInterval(collect, 1000)
+    return () => window.clearInterval(t)
+  }, [status])
+
   useEffect(() => {
     if (!diagOpen || status !== 'ready') return
     const collect = () => {
@@ -1390,10 +1938,7 @@ export default function PlayerLite() {
       const emby = ms?.MediaStreams ?? []
       const vEm = emby.find((x) => x.Type === 'Video')
       const aEm = emby.find((x) => x.Type === 'Audio' && x.IsDefault) ?? emby.find((x) => x.Type === 'Audio')
-      // 片源码率(元数据声明值):缓冲满时 IO 停止、吞吐增量趋近 0,不能当码率显示
       const srcMbps = ((vEm?.BitRate ?? 0) + (aEm?.BitRate ?? 0)) / 1_000_000
-      // MSE 管线解码由浏览器完成,libmedia 的解码帧率恒为 0 —— 这是正常现象;
-      // 码率改用 IO 字节增量计算(两种管线都准确)
       const isMSE = !!surfaceRef.current?.querySelector('video')
       const rx = Number(st?.bufferReceiveBytes ?? 0)
       const now = performance.now()
@@ -1437,7 +1982,6 @@ export default function PlayerLite() {
     return () => clearInterval(t)
   }, [diagOpen, status])
 
-  // ---------- 全屏态清理:用户从系统手势退出全屏时同步撤销 CSS 横屏 ----------
   useEffect(() => {
     if (!forceLandscape) return
     const onFsChange = () => {
@@ -1447,7 +1991,6 @@ export default function PlayerLite() {
       }
     }
     const onResize = () => {
-      // 用户物理旋转到横屏后,CSS 旋转就多余了
       if (window.innerWidth > window.innerHeight) setForceLandscape(false)
     }
     document.addEventListener('fullscreenchange', onFsChange)
@@ -1460,7 +2003,6 @@ export default function PlayerLite() {
     }
   }, [forceLandscape, clearOrientRetry, kickResize])
 
-  // ---------- 键盘 ----------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
@@ -1478,18 +2020,112 @@ export default function PlayerLite() {
           commitSeek(Number(player.currentTime ?? 0) / 1000 - (e.shiftKey ? 60 : 10))
           break
         case 'ArrowRight':
-          commitSeek(Number(player.currentTime ?? 0) / 1000 + (e.shiftKey ? 60 : 10))
+          if (e.repeat) {
+            startBoost()
+          } else {
+            commitSeek(Number(player.currentTime ?? 0) / 1000 + (e.shiftKey ? 60 : 10))
+          }
           break
         case 'Escape':
           if (!document.fullscreenElement) navigate(-1)
           break
       }
     }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowRight') endBoost()
+    }
     window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [navigate, commitSeek])
+    window.addEventListener('keyup', onKeyUp)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKeyUp)
+    }
+  }, [navigate, commitSeek, startBoost, endBoost])
 
-  // ---------- 渲染 ----------
+  // 无 WebGL MediaStream 软渲染模式:DOM overlay 绘制固定格式 ASS 字幕(该模式 libmedia 不建内置字幕渲染器)
+  useEffect(() => {
+    if (!CAN_STREAM_RENDER) return
+    const overlay = subOverlayRef.current
+    if (!overlay) return
+    let raf = 0
+    let lastKey = ''
+    let topBox: HTMLDivElement | null = null
+    let bottomBox: HTMLDivElement | null = null
+    const ensureBoxes = () => {
+      if (topBox && bottomBox && overlay.contains(topBox) && overlay.contains(bottomBox)) return
+      overlay.textContent = ''
+      topBox = document.createElement('div')
+      bottomBox = document.createElement('div')
+      topBox.style.cssText = 'position:absolute;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:2px;pointer-events:none;text-align:center;'
+      bottomBox.style.cssText = 'position:absolute;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:2px;pointer-events:none;text-align:center;'
+      overlay.appendChild(topBox)
+      overlay.appendChild(bottomBox)
+    }
+    const buildLines = (box: HTMLDivElement, cues: FixedAssCue[], contentH: number, resY: number) => {
+      box.textContent = ''
+      for (const c of cues) {
+        for (const l of c.lines) {
+          const row = document.createElement('div')
+          row.textContent = l.text
+          row.style.fontFamily = "'思源黑体', 'Source Han Sans SC', sans-serif"
+          row.style.fontWeight = '400'
+          row.style.color = '#fff'
+          row.style.lineHeight = '1.22'
+          row.style.textShadow = '0 0 2px rgba(0,0,0,.95), 0 0 4px rgba(0,0,0,.85), 1px 1px 2px rgba(0,0,0,.9), -1px -1px 2px rgba(0,0,0,.9), 1px -1px 2px rgba(0,0,0,.9), -1px 1px 2px rgba(0,0,0,.9)'
+          const px = Math.max(10, Math.round((l.fs * 0.69 * contentH) / resY))
+          row.style.fontSize = `${px}px`
+          row.style.whiteSpace = 'pre-wrap'
+          box.appendChild(row)
+        }
+      }
+    }
+    const loop = () => {
+      raf = requestAnimationFrame(loop)
+      ensureBoxes()
+      if (!topBox || !bottomBox) return
+      const p = playerRef.current
+      const t = p ? Number(p.currentTime ?? 0) / 1000 : 0
+      let bottom: FixedAssCue | null = null
+      const tops: FixedAssCue[] = []
+      for (const c of fallbackSubCuesRef.current) {
+        if (t >= c.start && t < c.end) {
+          if (c.style === 'Sign') tops.push(c)
+          else bottom = c
+        }
+      }
+      const visible = subOn && (bottom !== null || tops.length > 0)
+      overlay.style.visibility = visible ? 'visible' : 'hidden'
+      if (!visible) {
+        lastKey = ''
+        return
+      }
+      const rect = overlay.getBoundingClientRect()
+      const sv = streamVideoRef.current
+      let contentH = rect.height
+      let offsetY = 0
+      if (sv && sv.videoWidth > 0 && sv.videoHeight > 0) {
+        const scale = Math.min(rect.width / sv.videoWidth, rect.height / sv.videoHeight)
+        contentH = sv.videoHeight * scale
+        offsetY = (rect.height - contentH) / 2
+      }
+      const resY = (bottom ?? tops[0])?.resY || 1080
+      const marginV = Math.max(8, Math.round(contentH / 18))
+      const topMargin = Math.max(8, Math.round(contentH / 24))
+      bottomBox.style.bottom = `${Math.round(offsetY + marginV)}px`
+      bottomBox.style.top = ''
+      topBox.style.top = `${Math.round(offsetY + topMargin)}px`
+      topBox.style.bottom = ''
+      const cueKey = `${bottom?.id ?? ''}|${tops.map((c) => c.id).join(',')}|${Math.round(contentH)}`
+      if (cueKey !== lastKey) {
+        lastKey = cueKey
+        buildLines(bottomBox, bottom ? [bottom] : [], contentH, resY)
+        buildLines(topBox, tops, contentH, resY)
+      }
+    }
+    raf = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(raf)
+  }, [status, subOn])
+
   return (
     <div
       ref={shellRef}
@@ -1504,30 +2140,112 @@ export default function PlayerLite() {
               ? `${item.SeriesName} 第${item.ParentIndexNumber ?? '?'}季 第${item.IndexNumber ?? '?'}集 ${item.Name}`
               : item.Name}
           </span>
-          {badge && <span className="ui-badge">{badge}</span>}
+          <div className="ui-top-status">
+            <span className="ui-live-rate" title="实时下载速度">
+              <i className="ui-live-dot" />
+              {liveRateText}
+            </span>
+            {badge && (
+              <button
+                type="button"
+                className={`ui-badge ${diagOpen ? 'ui-active' : ''}`}
+                onClick={(e) => { e.stopPropagation(); setDiagOpen((v) => !v) }}
+                title="点击开关播放链路统计"
+              >
+                {badge}
+              </button>
+            )}
+          </div>
         </div>
       )}
       <div
         className="ui-surface"
         ref={surfaceRef}
-        onClick={(e) => {
-          // 本次点击用于恢复声音(刷新后无声),不切换播放/暂停
+        onClick={() => {
           if (audioRecoveringRef.current) {
             audioRecoveringRef.current = false
             armHide()
             return
           }
-          // 触屏的单击/双击/长按/拖动手势由手势模块接管(mobileTouch),鼠标保持原逻辑
           if (!coarsePointerRef.current) togglePlay()
         }}
         onDoubleClick={toggleFullscreen}
       />
+      <div className="ui-stream-subs" ref={subOverlayRef} aria-hidden="true" />
+      {status === 'ready' && (
+        <div className={`gx-center-controls ${!showControls && !paused ? 'ui-hidden' : ''}`}>
+          <button
+            className="gx-center-btn side"
+            onClick={(e) => { e.stopPropagation(); seekBy(-10) }}
+            title="快退 10 秒 (←)"
+          >{I.back10}</button>
+          <button
+            className="gx-center-btn main"
+            onClick={(e) => { e.stopPropagation(); togglePlay() }}
+            title="播放 / 暂停 (Space)"
+          >{paused ? I.play : I.pause}</button>
+          <button
+            className="gx-center-btn side"
+            onClick={(e) => {
+              e.stopPropagation()
+              if (fwdHeldRef.current) { fwdHeldRef.current = false; return }
+              seekBy(10)
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation()
+              fwdHeldRef.current = false
+              if (fwdHoldTimerRef.current) window.clearTimeout(fwdHoldTimerRef.current)
+              fwdHoldTimerRef.current = window.setTimeout(() => {
+                fwdHeldRef.current = true
+                startBoost()
+              }, 350)
+            }}
+            onPointerUp={() => {
+              if (fwdHoldTimerRef.current) window.clearTimeout(fwdHoldTimerRef.current)
+              endBoost()
+            }}
+            onPointerLeave={() => {
+              if (fwdHoldTimerRef.current) window.clearTimeout(fwdHoldTimerRef.current)
+              fwdHeldRef.current = false
+              endBoost()
+            }}
+            onPointerCancel={() => {
+              if (fwdHoldTimerRef.current) window.clearTimeout(fwdHoldTimerRef.current)
+              fwdHeldRef.current = false
+              endBoost()
+            }}
+            title="快进 10 秒 (→) · 按住 3× 快进"
+          >{I.fwd10}</button>
+        </div>
+      )}
+      {boost && <div className="gx-speed-pill">3.0x 倍速快进中 »</div>}
       {status === 'ready' && (
         <div className={`ui-controls ${!showControls && !paused ? 'ui-hidden' : ''}`}>
           <div className="ui-progress-row">
-            <div className="ui-track"><div className="ui-track-fill" style={{ width: `${(seekDragging ? seekPreview : dur > 0 ? Math.min(1000, Math.round((cur / dur) * 1000)) : 0) / 10}%` }} /></div>
+            <div className="ui-track">
+              {cacheSegs.length > 0 ? (
+                cacheSegs.map((seg, i) => (
+                  <div
+                    key={i}
+                    className="ui-track-buf"
+                    style={{ left: `${seg.l / 10}%`, width: `${seg.w / 10}%` }}
+                  />
+                ))
+              ) : (
+                <div
+                  className="ui-track-buf"
+                  style={{ width: `${Math.max(bufPct, seekDragging ? seekPreview : dur > 0 ? Math.min(1000, Math.round((cur / dur) * 1000)) : 0) / 10}%` }}
+                />
+              )}
+              <div
+                className="ui-track-fill"
+                style={{ width: `${(seekDragging ? seekPreview : dur > 0 ? Math.min(1000, Math.round((cur / dur) * 1000)) : 0) / 10}%` }}
+              />
+            </div>
             {seekDragging && dur > 0 && (
-              <div className="ui-seek-bubble" style={{ left: `${seekPreview / 10}%` }}>{fmt((seekPreview / 1000) * dur)}</div>
+              <div className="ui-seek-bubble" style={{ left: `${seekPreview / 10}%` }}>
+                {fmt((seekPreview / 1000) * dur)}
+              </div>
             )}
             <input
               type="range"
@@ -1542,91 +2260,191 @@ export default function PlayerLite() {
               aria-label="进度"
             />
           </div>
+
           <div className="ui-buttons">
-            <button onClick={togglePlay} title={paused ? '播放' : '暂停'}>{paused ? I.play : I.pause}</button>
-            <button onClick={() => seekBy(-10)} title="快退 10 秒">{I.back10}</button>
-            <button onClick={() => seekBy(10)} title="快进 10 秒">{I.fwd10}</button>
+            <button onClick={(e) => { e.stopPropagation(); togglePlay() }} title={paused ? '播放 (Space)' : '暂停 (Space)'}>
+              {paused ? I.play : I.pause}
+            </button>
+            <button
+              className="ui-ep-btn"
+              disabled={!hasPrevEp}
+              onClick={(e) => { e.stopPropagation(); goPrevEp() }}
+              title={hasPrevEp ? '上一集' : '没有上一集'}
+            >
+              {I.prevEp}
+            </button>
+            <button
+              className="ui-ep-btn"
+              disabled={!hasNextEp}
+              onClick={(e) => { e.stopPropagation(); goNextEp() }}
+              title={hasNextEp ? '下一集' : '没有下一集'}
+            >
+              {I.nextEp}
+            </button>
             <span className="ui-time">{fmt(cur)} / {fmt(dur)}</span>
             <div className="ui-flex" />
-            {subMenuTracks.length > 0 ? (
-              <div className="ui-menu-box">
-                <button
-                  onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'sub' ? null : 'sub') }}
-                  title="字幕"
-                  className={subOn ? 'ui-on' : 'ui-off'}
-                >字</button>
-                {openMenu === 'sub' && (
-                  <div className="ui-menu" onClick={(e) => e.stopPropagation()}>
-                    <button className={`ui-menu-item ${!subOn ? 'ui-on' : ''}`} onClick={closeSub}>关闭字幕</button>
-                    {subMenuTracks.map((t) => (
+
+            {/* 字幕设置卡片 */}
+            <div className="ui-menu-box">
+              <button
+                onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'sub' ? null : 'sub') }}
+                title="字幕"
+                className={subOn ? 'ui-on' : 'ui-off'}
+              >
+                {I.sub}
+              </button>
+              {openMenu === 'sub' && (
+                <div className="ui-menu ui-sub-card" onClick={(e) => e.stopPropagation()}>
+                  <div className="ui-sub-head">
+                    <span>字幕设置</span>
+                    <button
+                      type="button"
+                      className={`ui-sub-toggle ${subOn ? 'is-on' : ''}`}
+                      onClick={() => {
+                        if (subOn) closeSub()
+                        else if (subMenuTracks.length > 0) pickSubTrack(selectedSubEmby ?? subMenuTracks[0].embyIndex)
+                        else { if (!CAN_STREAM_RENDER) playerRef.current?.setSubtitleEnable(true); setSubOn(true) }
+                      }}
+                    >
+                      {subOn ? '已开启' : '已关闭'}
+                    </button>
+                  </div>
+
+                  {subMenuTracks.length > 0 && (
+                    <div className="ui-sub-tracks">
+                      {subMenuTracks.map((t) => (
+                        <button
+                          key={t.embyIndex}
+                          className={`ui-menu-item ${subOn && selectedSubEmby === t.embyIndex ? 'ui-on' : ''}`}
+                          onClick={() => pickSubTrack(t.embyIndex)}
+                        >
+                          <span>{t.label}</span>
+                          {subOn && selectedSubEmby === t.embyIndex && <span className="ui-check">✓</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="ui-sub-label">显示模式</div>
+                  <div className="ui-seg">
+                    <button
+                      type="button"
+                      className={!stripBilingual ? 'ui-on' : ''}
+                      onClick={() => { void reloadSubPrefs(false, subSize) }}
+                    >
+                      双语 · 日+中
+                    </button>
+                    <button
+                      type="button"
+                      className={stripBilingual ? 'ui-on' : ''}
+                      onClick={() => { void reloadSubPrefs(true, subSize) }}
+                    >
+                      仅中文
+                    </button>
+                  </div>
+
+                  <div className="ui-sub-label">字号大小</div>
+                  <div className="ui-seg">
+                    {([['sm', '小'], ['md', '中'], ['lg', '大']] as const).map(([key, label]) => (
                       <button
-                        key={t.embyIndex}
-                        className={`ui-menu-item ${subOn && selectedSubEmby === t.embyIndex ? 'ui-on' : ''}`}
-                        onClick={() => pickSubTrack(t.embyIndex)}
+                        key={key}
+                        type="button"
+                        className={subSize === key ? 'ui-on' : ''}
+                        onClick={() => { void reloadSubPrefs(stripBilingual, key) }}
                       >
-                        {t.label}
+                        {label}
                       </button>
                     ))}
                   </div>
-                )}
-              </div>
-            ) : (
-              <button
-                onClick={() => { playerRef.current?.setSubtitleEnable(!subOn); setSubOn(!subOn) }}
-                title="字幕"
-                className={subOn ? 'ui-on' : 'ui-off'}
-              >字</button>
-            )}
+                </div>
+              )}
+            </div>
+
             {audioTracks.length > 1 && (
               <div className="ui-menu-box">
-                <button onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'audio' ? null : 'audio') }} title="音轨">音轨</button>
+                <button
+                  onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'audio' ? null : 'audio') }}
+                  title="音轨"
+                  className={openMenu === 'audio' ? 'ui-on' : ''}
+                >
+                  {I.audio}
+                </button>
                 {openMenu === 'audio' && (
                   <div className="ui-menu" onClick={(e) => e.stopPropagation()}>
                     {audioTracks.map((a) => (
-                      <button key={a.id} className={`ui-menu-item ${selectedAudioId === a.id ? 'ui-on' : ''}`} onClick={() => { void selectAudio(a.id); setOpenMenu(null) }}>
-                        {a.label}{selectedAudioId === a.id ? ' ✓' : ''}
+                      <button
+                        key={a.id}
+                        className={`ui-menu-item ${selectedAudioId === a.id ? 'ui-on' : ''}`}
+                        onClick={() => { void selectAudio(a.id); setOpenMenu(null) }}
+                      >
+                        <span>{a.label}</span>
+                        {selectedAudioId === a.id && <span className="ui-check">✓</span>}
                       </button>
                     ))}
                   </div>
                 )}
               </div>
             )}
+
             <div className="ui-menu-box">
-              <button onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'speed' ? null : 'speed') }} title="倍速">倍速{rate !== 1 ? ` ${rate}×` : ''}</button>
+              <button
+                onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'speed' ? null : 'speed') }}
+                title="倍速"
+                className={`ui-speed-btn ${rate !== 1 ? 'ui-on' : ''}`}
+              >
+                {I.speed}
+                {rate !== 1 && <span className="ui-speed-tag">{rate}×</span>}
+              </button>
               {openMenu === 'speed' && (
                 <div className="ui-menu" onClick={(e) => e.stopPropagation()}>
                   {[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((r) => (
-                    <button key={r} className={`ui-menu-item ${rate === r ? 'ui-on' : ''}`} onClick={() => { changeRate(r); setOpenMenu(null) }}>
-                      {r}×{rate === r ? ' ✓' : ''}
+                    <button
+                      key={r}
+                      className={`ui-menu-item ${rate === r ? 'ui-on' : ''}`}
+                      onClick={() => { changeRate(r); setOpenMenu(null) }}
+                    >
+                      <span>{r}×</span>
+                      {rate === r && <span className="ui-check">✓</span>}
                     </button>
                   ))}
                 </div>
               )}
             </div>
-            <button className="ui-mute" onClick={toggleMute} title="静音">{muted || volume === 0 ? I.volOff : I.vol}</button>
+
+            {/* 常驻音量控制 */}
+            <button className="ui-mute" onClick={(e) => { e.stopPropagation(); toggleMute() }} title="静音">
+              {muted || volume === 0 ? I.volOff : I.vol}
+            </button>
             <input
               type="range"
               min={0}
               max={100}
               value={muted ? 0 : Math.round(volume * 100)}
+              onClick={(e) => e.stopPropagation()}
               onChange={(e) => changeVolume(Number(e.target.value) / 100)}
               className="ui-volume"
               aria-label="音量"
             />
+
             <div className="ui-menu-box">
               <button
-                onClick={(e) => { e.stopPropagation(); setMoreOpen(moreOpen ? false : !moreOpen) }}
+                onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'more' ? null : 'more') }}
                 title="更多"
-              >⋮</button>
-              {moreOpen && (
+              >
+                {I.more}
+              </button>
+              {openMenu === 'more' && (
                 <div className="ui-menu" onClick={(e) => e.stopPropagation()}>
-                  <button className="ui-menu-item" onClick={() => { setDiagOpen((v) => !v); setMoreOpen(false) }}>
+                  <button className="ui-menu-item" onClick={() => { setDiagOpen((v) => !v); setOpenMenu(null) }}>
                     {diagOpen ? '隐藏统计' : '显示统计'}
                   </button>
                 </div>
               )}
             </div>
-            <button onClick={toggleFullscreen} title="全屏">{I.fs}</button>
+
+            <button onClick={(e) => { e.stopPropagation(); toggleFullscreen() }} title="全屏">
+              {I.fs}
+            </button>
           </div>
         </div>
       )}

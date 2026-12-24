@@ -8,8 +8,12 @@ export interface PlaySession {
   mode: 'direct' | 'transcode'
   /** 备用反代线路完整地址;不填走主站 */
   srv?: string
+  /** 选中的线路名称(播放页右上角显示,最多 4 字) */
+  routeName?: string
   /** 选定的媒体源(版本)Id;不填用 PlaybackInfo 默认 */
   msId?: string
+  /** 选定的字幕轨(Emby MediaStream Index);不填按默认/中文/第一条自动选 */
+  subIndex?: number
   created: number
 }
 

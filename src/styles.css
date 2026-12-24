@@ -282,172 +282,6 @@ input {
   .login-card { max-width: 430px; margin: 0 auto; width: 100%; }
 }
 
-.ui-player-page {
-  position: fixed;
-  inset: 0;
-  background: #000;
-  z-index: 50;
-}
-.ui-surface {
-  position: absolute;
-  inset: 0;
-}
-.ui-surface video,
-.ui-surface canvas {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-.ui-top {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  transform: translateZ(0);
-  will-change: opacity;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 18px;
-  z-index: 20;
-  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), transparent);
-  pointer-events: none;
-}
-.ui-top .back-pill {
-  pointer-events: auto;
-  background: rgba(20, 22, 26, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  color: #fff;
-  padding: 7px 16px;
-  cursor: pointer;
-  font-size: 14px;
-}
-.ui-title {
-  color: #fff;
-  font-size: 15px;
-  font-weight: 500;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.ui-badge {
-  margin-left: auto;
-  pointer-events: auto;
-  background: rgba(20, 22, 26, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  color: #9ec3ff;
-  padding: 5px 12px;
-  font-size: 12px;
-}
-.ui-loading {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #cfd6e4;
-  font-size: 15px;
-  background: rgba(0, 0, 0, 0.45);
-  z-index: 15;
-}
-.ui-error {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  color: #ffd9d9;
-  font-size: 15px;
-  background: rgba(0, 0, 0, 0.82);
-  z-index: 30;
-}
-.ui-error button {
-  background: rgba(40, 44, 52, 0.9);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 8px;
-  color: #fff;
-  padding: 8px 22px;
-  cursor: pointer;
-  font-size: 14px;
-}
-
-/* ---------- PlayerLite 控制栏 ---------- */
-.ui-controls {
-  position: absolute;
-  left: 0; right: 0; bottom: 0;
-  transform: translateZ(0);
-  will-change: opacity;
-  padding: 26px 18px 12px;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.72), transparent);
-  z-index: 20;
-  transition: opacity 0.2s ease;
-}
-.ui-controls.ui-hidden { opacity: 0; pointer-events: none; }
-.ui-hidden { opacity: 0; pointer-events: none; }
-.ui-player-page.ui-hide-cursor { cursor: none; }
-.ui-progress-row { padding: 0 2px 8px; }
-.ui-progress, .ui-volume {
-  width: 100%;
-  appearance: none;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.28);
-  outline: none;
-  cursor: pointer;
-}
-.ui-progress::-webkit-slider-thumb, .ui-volume::-webkit-slider-thumb {
-  appearance: none;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #e8eaef;
-}
-.ui-volume { width: 90px; }
-.ui-buttons {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.ui-buttons button {
-  background: none;
-  border: none;
-  color: #e8eaef;
-  font-size: 16px;
-  cursor: pointer;
-  padding: 4px 6px;
-  border-radius: 6px;
-}
-.ui-buttons button:hover { background: rgba(255, 255, 255, 0.12); }
-.ui-buttons .ui-on { color: #9ec3ff; }
-.ui-buttons .ui-off { color: #7a8194; }
-.ui-time { color: #dfe3ec; font-size: 13px; font-variant-numeric: tabular-nums; }
-.ui-flex { flex: 1; }
-.ui-menu-box { position: relative; }
-.ui-menu {
-  position: absolute;
-  bottom: 42px;
-  right: 0;
-  min-width: 150px;
-  background: rgba(18, 20, 24, 0.94);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ui-menu-item {
-  text-align: left !important;
-  font-size: 13px !important;
-  padding: 8px 10px !important;
-  white-space: nowrap;
-}
-
 /* ---------- 首页 / 媒体库(唯一版本,禁止重复定义) ---------- */
 
 /* ===== Hero:UHD 式全屏 ===== */
@@ -1806,3 +1640,13 @@ canvas.JASSUB { pointer-events: none !important; }
 .lc-test-result { margin-top: 6px; font-size: 12px; line-height: 1.5; }
 .lc-test-result.ok { color: #6ee7a8; }
 .lc-test-result.bad { color: #ff9d9d; }
+
+/* ===== 无 WebGL MediaStream 软渲染兜底:字幕 DOM overlay ===== */
+.ui-stream-subs {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+  visibility: hidden;
+}

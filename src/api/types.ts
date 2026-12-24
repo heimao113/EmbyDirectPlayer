@@ -19,8 +19,27 @@ export interface MediaStream {
   Height?: number
   /** 视频:分辨率宽(像素) */
   Width?: number
+  /** 视频:平均帧率 / 实际帧率 */
+  AverageFrameRate?: number
+  RealFrameRate?: number
+  /** 视频:位深(8/10/12) */
+  BitDepth?: number
+  PixelFormat?: string
+  Profile?: string
+  AspectRatio?: string
+  ColorSpace?: string
+  /** 音频:采样率(Hz) */
+  SampleRate?: number
+  /** 音频:声道布局(stereo / 5.1 …) */
+  ChannelLayout?: string
+  /** 字幕:强制字幕标记 */
+  IsForced?: boolean
   /** 视频:色彩传输特性(SDR/HDR 判断用,如 smpte2084/ARIB-STD-B67) */
   ColorTransfer?: string
+  /** 视频:动态范围(SDR / HDR) */
+  VideoRange?: string
+  /** 视频:精确动态范围(SDR / HDR10 / HLG / DOVI …) */
+  VideoRangeType?: string
   DeliveryMethod?: string
   DeliveryUrl?: string
   DisplayLanguage?: string
@@ -55,6 +74,15 @@ export interface UserItemData {
   Played?: boolean
   UnplayedItemCount?: number
   LastPlayedDate?: string
+  IsFavorite?: boolean
+}
+
+export interface PersonInfo {
+  Id?: string
+  Name: string
+  Role?: string
+  Type?: string
+  PrimaryImageTag?: string
 }
 
 export interface BaseItem {
@@ -67,6 +95,7 @@ export interface BaseItem {
   ParentIndexNumber?: number
   IndexNumber?: number
   ProductionYear?: number
+  PremiereDate?: string
   OfficialRating?: string
   CommunityRating?: number
   Overview?: string
@@ -77,6 +106,7 @@ export interface BaseItem {
   MediaType?: string
   ImageTags?: Record<string, string>
   BackdropImageTags?: string[]
+  People?: PersonInfo[]
   UserData?: UserItemData
   MediaSources?: MediaSource[]
   ChildCount?: number

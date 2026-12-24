@@ -114,7 +114,7 @@ export function pickPreferredAudioIndex(
     if (!c) return false
     // ac3/eac3 恒可解(wasm 有解码器);其余查矩阵
     if (LOCAL_AUDIO_CODECS.has(c)) return true
-    return supportsAc3 && false
+    return false
   })
   if (decodable.length === 0) return undefined
   const def = streams.find((a) => a.isDefault)

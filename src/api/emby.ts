@@ -6,6 +6,8 @@ export interface AuthInfo {
   userId: string
   userName: string
   deviceId: string
+  /** 是否管理员(登录时从 User.Policy.IsAdministrator 取;老会话可能缺省) */
+  isAdmin?: boolean
 }
 
 const AUTH_KEY = 'emby-web-player/auth'
@@ -40,6 +42,30 @@ export function normalizeServer(input: string): string {
   if (/\/emby$/i.test(s)) s = s.slice(0, -5)
   if (!/^https?:\/\//i.test(s)) s = 'https://' + s
   return s
+}
+
+/**
+ * 去掉媒体 URL 查询参数里的 api_key / ApiKey / token。
+ * Emby 的 DirectStreamUrl / TranscodingUrl 会自带 api_key,前端统一剥离后
+ * 改由 AVPlayer.load() 的 Authorization 头鉴权,避免 token 进入访问日志/截图。
+ */
+export function stripApiKeyFromUrl(raw: string): string {
+  if (!raw) return raw
+  try {
+    const isAbs = /^https?:\/\//i.test(raw)
+    const u = new URL(raw, 'http://localhost')
+    let changed = false
+    for (const k of Array.from(u.searchParams.keys())) {
+      if (/^(api_?key|token)$/i.test(k)) {
+        u.searchParams.delete(k)
+        changed = true
+      }
+    }
+    if (!changed) return raw
+    return isAbs ? u.toString() : `${u.pathname}${u.search}${u.hash}`
+  } catch {
+    return raw
+  }
 }
 
 
@@ -139,13 +165,20 @@ export class EmbyApi {
       throw new Error(`登录失败 ${res.status}: ${res.statusText}(请检查服务器地址)`)
     }
     const data = (await res.json()) as AuthResult
+    const policy = data.User.Policy as { IsAdministrator?: boolean } | undefined
     return {
       server,
       token: data.AccessToken,
       userId: data.User.Id,
       userName: data.User.Name,
       deviceId,
+      isAdmin: Boolean(policy?.IsAdministrator),
     }
+  }
+
+  /** 读取用户信息(含 Policy.IsAdministrator),用于老会话补判管理员身份 */
+  async userInfo(userId: string): Promise<{ Policy?: { IsAdministrator?: boolean } }> {
+    return this.request(`/emby/Users/${userId}`)
   }
 
   async logout() {
@@ -257,8 +290,35 @@ export class EmbyApi {
   async item(id: string): Promise<BaseItem> {
     const uid = this.mustAuth().userId
     return this.request(`/emby/Users/${uid}/Items/${id}`, {
-      params: { Fields: 'MediaSources,Genres,Overview,ProductionYear,OfficialRating' },
+      params: { Fields: 'MediaSources,Genres,Overview,ProductionYear,OfficialRating,People,PremiereDate' },
     })
+  }
+
+  /** 相似推荐(详情页「更多推荐」):优先 Similar 接口,空结果时按同体裁兜底(排除自身) */
+  async similar(itemId: string, genres?: string[], limit = 12): Promise<BaseItem[]> {
+    const uid = this.mustAuth().userId
+    const r = await this.request<{ Items: BaseItem[] }>(`/emby/Items/${itemId}/Similar`, {
+      params: { UserId: uid, Limit: limit, Fields: 'PrimaryImageAspectRatio,ProductionYear,Genres', ImageTypeLimit: 1 },
+    }).catch(() => ({ Items: [] as BaseItem[] }))
+    let items = (r.Items ?? []).filter((x) => x.Id !== itemId)
+    if (items.length === 0 && genres && genres.length > 0) {
+      for (const g of genres.slice(0, 2)) {
+        const res = await this.request<{ Items: BaseItem[] }>(`/emby/Users/${uid}/Items`, {
+          params: {
+            Recursive: true,
+            IncludeItemTypes: 'Movie,Series',
+            Genres: g,
+            SortBy: 'Random',
+            Limit: limit,
+            Fields: 'PrimaryImageAspectRatio,ProductionYear,Genres',
+            ImageTypeLimit: 1,
+          },
+        }).catch(() => ({ Items: [] as BaseItem[] }))
+        items = (res.Items ?? []).filter((x) => x.Id !== itemId)
+        if (items.length > 0) break
+      }
+    }
+    return items.slice(0, limit)
   }
 
   async seasons(seriesId: string): Promise<BaseItem[]> {
@@ -273,7 +333,7 @@ export class EmbyApi {
   async episodes(seriesId: string, seasonId?: string): Promise<BaseItem[]> {
     const uid = this.mustAuth().userId
     const r = await this.request<{ Items: BaseItem[] }>(`/emby/Shows/${seriesId}/Episodes`, {
-      params: { UserId: uid, SeasonId: seasonId, Fields: 'PrimaryImageAspectRatio,Overview' },
+      params: { UserId: uid, SeasonId: seasonId, Fields: 'PrimaryImageAspectRatio,Overview,PremiereDate' },
     })
     return r.Items ?? []
   }
@@ -288,6 +348,9 @@ export class EmbyApi {
     mediaSourceId?: string,
   ): Promise<PlaybackInfoResponse> {
     const uid = this.mustAuth().userId
+    // 查询参数里的 MaxStreamingBitrate 优先级高于 DeviceProfile 内部值,需与当前 profile 对齐
+    const profileMax = Number((deviceProfile as { MaxStreamingBitrate?: number } | null)?.MaxStreamingBitrate)
+    const maxStreamingBitrate = Number.isFinite(profileMax) && profileMax > 0 ? profileMax : 140000000
     return this.request(`/emby/Items/${itemId}/PlaybackInfo`, {
       method: 'POST',
       params: {
@@ -295,7 +358,7 @@ export class EmbyApi {
         StartTimeTicks: startTimeTicks,
         IsPlayback: true,
         AutoOpenLiveStream: true,
-        MaxStreamingBitrate: 140000000,
+        MaxStreamingBitrate: maxStreamingBitrate,
         MediaSourceId: mediaSourceId,
       },
       body: {
@@ -308,25 +371,47 @@ export class EmbyApi {
     })
   }
 
-  /** 视频/字幕直链(不带 token 头的场景用 api_key 查询参数) */
+  /** 直连视频/字幕流 URL:不带 api_key,token 改由 load() 的 Authorization 头携带,避免泄露到日志/截图 */
   mediaUrl(path: string, params?: QueryParams): string {
     const a = this.mustAuth()
-    const p = { ...params, api_key: a.token }
     const u = new URL(a.server + (path.startsWith('/') ? path : '/' + path))
-    for (const [k, v] of Object.entries(p)) {
-      if (v !== undefined && v !== null) u.searchParams.set(k, String(v))
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== null) u.searchParams.set(k, String(v))
+      }
     }
     return u.toString()
   }
 
+  /** 传给 libmedia AVPlayer.load({ http: { headers } }) 的鉴权头(直连流不再把 token 拼进 URL) */
+  streamHeaders(): Record<string, string> {
+    return { Authorization: this.authHeader() }
+  }
+
   /** 带鉴权头抓取文本(字幕内容),避免 token 出现在 URL 里 */
   async fetchText(path: string, params?: QueryParams): Promise<string> {
-    const auth = this.mustAuth()
-    const res = await fetch(this.url(path, params), {
+    const res = await fetch(stripApiKeyFromUrl(this.url(path, params)), {
       headers: { Authorization: this.authHeader() },
     })
     if (!res.ok) throw new Error(`字幕加载失败 ${res.status}`)
-    return res.text()
+    const bytes = new Uint8Array(await res.arrayBuffer())
+    // BOM 优先:UTF-16 字幕(部分老番/字幕组)
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+      return new TextDecoder('utf-16le').decode(bytes)
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+      return new TextDecoder('utf-16be').decode(bytes)
+    }
+    // 先严格 UTF-8;出现非法字节再回退 GB18030 / Big5(GBK 兼容 GB18030)
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    } catch { /* 非 UTF-8,继续尝试常见中文编码 */ }
+    for (const enc of ['gb18030', 'big5']) {
+      try {
+        return new TextDecoder(enc, { fatal: true }).decode(bytes)
+      } catch { /* 尝试下一种 */ }
+    }
+    return new TextDecoder('utf-8').decode(bytes)
   }
 
   // ---------- 播放进度上报 ----------
