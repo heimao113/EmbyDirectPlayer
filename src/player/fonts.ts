@@ -1,8 +1,6 @@
 /**
- * 字体加载策略(三路兜底):
- * 1. 应用 public/fonts/ 目录下的 fonts.json 清单(用户自己放字体文件)
- * 2. Chrome 的 Local Font Access API 读本机字体(JASSUB 的 useLocalFonts)
- * 3. 都没有时 libass 用内置默认字形渲染(CJK 可能缺字,提示用户配置字体)
+ * 字幕字体加载:读取 public/fonts/fonts.json,把字体注册为 document FontFace,
+ * 供 libmedia 的 DOM 字幕渲染按 ASS 字体名匹配;缺失时由浏览器本机字体兜底。
  */
 
 export interface FontEntry {
@@ -33,12 +31,6 @@ export async function loadFontManifest(): Promise<FontManifest> {
     return { fonts: [] }
   }
 }
-
-/**
- * 转成 JASSUB 需要的 availableFonts 映射与默认字体名(同一文件多别名只加载一次)。
- * 注意:JASSUB 内嵌的 freetype 读不了 woff2(静默零字形→字幕整条不显示),
- * 必须喂 TTF/OTF——manifest 里的 .woff2 一律换成同名的 .ttf(public/fonts 同时提供两种格式)。
- */
 
 /** 字体 URL 去重注册 */
 const registered = new Set<string>()

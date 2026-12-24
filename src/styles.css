@@ -133,155 +133,6 @@ input {
   background: rgba(224, 85, 85, 0.08);
 }
 
-/* ---------- 登录 ---------- */
-/* ---------- 登录页(UHD 风格复刻) ---------- */
-.login-page {
-  position: fixed;
-  inset: 0;
-  overflow: auto;
-  background: #0a0b10;
-}
-.login-bg {
-  position: fixed;
-  inset: 0;
-  background: url('/brand/login-bg.jpg') center / cover no-repeat;
-  filter: saturate(1.05);
-}
-.login-shade {
-  position: fixed;
-  inset: 0;
-  background:
-    linear-gradient(to right, rgba(8, 9, 14, 0.86) 0%, rgba(8, 9, 14, 0.45) 45%, rgba(8, 9, 14, 0.55) 100%),
-    radial-gradient(120% 90% at 50% 10%, transparent 40%, rgba(8, 9, 14, 0.6) 100%);
-}
-.login-layout {
-  position: relative;
-  z-index: 2;
-  min-height: 100%;
-  display: grid;
-  grid-template-columns: 1fr;
-  align-items: center;
-  gap: 40px;
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 90px 22px 60px;
-}
-@media (min-width: 900px) {
-  .login-layout { grid-template-columns: 1.15fr 1fr; }
-}
-.login-hero { user-select: none; }
-.login-brand { display: flex; justify-content: center; }
-.login-brand-img {
-  width: min(86%, 560px);
-  height: auto;
-  filter: drop-shadow(0 8px 40px rgba(0, 0, 0, 0.55));
-}
-.login-access {
-  color: #fff;
-  font-size: clamp(4rem, 11vw, 8.2rem);
-  font-weight: 800;
-  letter-spacing: 0.02em;
-  line-height: 0.95;
-  margin: 0;
-  text-shadow: 0 4px 30px rgba(0, 0, 0, 0.55);
-}
-.login-sub {
-  margin: 18px 0 0 6px;
-  color: #f2f4f8;
-  font-size: clamp(1.4rem, 2.6vw, 2rem);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-.login-pink { color: #ff6b9d; }
-.login-card {
-  position: relative;
-  background: rgba(16, 18, 24, 0.66);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 18px;
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-  padding: 26px 26px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.lc-field { display: flex; flex-direction: column; gap: 7px; }
-.lc-label-row { display: flex; align-items: baseline; justify-content: space-between; }
-.lc-label { color: #e7eaf2; font-size: 13.5px; font-weight: 500; }
-.lc-hint-btn {
-  background: none;
-  border: none;
-  color: #8b93a7;
-  font-size: 12px;
-  cursor: pointer;
-  padding: 0;
-}
-.lc-hint-btn:hover { color: #c3c9d8; }
-.lc-input {
-  height: 46px;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #f2f4f8;
-  padding: 0 15px;
-  font-size: 14.5px;
-  outline: none;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-.lc-input:focus { border-color: #ff6b9d; background: rgba(255, 255, 255, 0.09); }
-.lc-input::placeholder { color: #6b7284; }
-.lc-input-dim { opacity: 0.45; }
-.lc-input:disabled { cursor: not-allowed; }
-.lc-error {
-  background: rgba(255, 80, 110, 0.12);
-  border: 1px solid rgba(255, 107, 157, 0.35);
-  border-radius: 10px;
-  color: #ffb3c8;
-  font-size: 13px;
-  padding: 9px 12px;
-}
-.lc-forgot-row {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: -6px;
-}
-.lc-link {
-  color: #a9b2c6;
-  font-size: 13px;
-  text-decoration: none;
-  border-bottom: 1px dashed rgba(169, 178, 198, 0.5);
-  padding-bottom: 1px;
-}
-.lc-link:hover { color: #ff6b9d; border-color: #ff6b9d; }
-.lc-link-strong { color: #ff6b9d; font-weight: 600; border: none; font-size: 14px; }
-.lc-link-strong:hover { color: #ff8ab1; }
-.lc-submit {
-  height: 48px;
-  border: none;
-  border-radius: 999px;
-  background: #ff6b9d;
-  color: #14060d;
-  font-size: 15.5px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.1s ease;
-}
-.lc-submit:hover { background: #ff82ac; }
-.lc-submit:active { transform: scale(0.99); }
-.lc-submit:disabled { opacity: 0.55; cursor: not-allowed; }
-.lc-register {
-  text-align: center;
-  color: #a9b2c6;
-  font-size: 13.5px;
-}
-@media (max-width: 899px) {
-  .login-hero { text-align: center; }
-  .login-sub { margin-left: 0; }
-  .login-card { max-width: 430px; margin: 0 auto; width: 100%; }
-}
-
 /* ---------- 首页 / 媒体库(唯一版本,禁止重复定义) ---------- */
 
 /* ===== Hero:UHD 式全屏 ===== */
@@ -602,12 +453,6 @@ input {
   position: absolute; inset: 0;
   overflow: hidden;
 }
-/* canvas 管线的 JASSUB 覆盖画布(矩形由 JS 同步到 libmedia 画布) */
-.jassub-overlay {
-  position: absolute;
-  pointer-events: none;
-  z-index: 2;
-}
 .hide-cursor { cursor: none; }
 
 /* ---------- 播放链路诊断面板 ---------- */
@@ -756,10 +601,6 @@ input {
   border-bottom: 1px solid #23272e; margin-bottom: 4px;
   word-break: break-all; line-height: 1.5;
 }
-
-/* JASSUB 画布绝不应拦截鼠标事件(点击视频要能暂停) */
-canvas.JASSUB { pointer-events: none !important; }
-
 
 /* ---------- 详情页(UHD 风) ---------- */
 .detail-type-badge {
@@ -942,22 +783,6 @@ canvas.JASSUB { pointer-events: none !important; }
   content: ''; width: 4px; height: 18px; border-radius: 4px;
   background: linear-gradient(180deg, var(--accent-2), var(--accent));
 }
-
-/* 登录页品牌化 */
-.login-page {
-  background:
-    radial-gradient(ellipse at 20% 0%, rgba(255, 77, 148, 0.10), transparent 50%),
-    radial-gradient(ellipse at 80% 100%, rgba(255, 122, 181, 0.07), transparent 50%),
-    var(--bg);
-}
-.login-card { border: 1px solid rgba(255,255,255,0.06); }
-.login-card h1 { display: flex; align-items: center; justify-content: center; gap: 10px; }
-.login-card h1::before {
-  content: ''; width: 26px; height: 26px; border-radius: 8px;
-  background: linear-gradient(135deg, var(--accent-2), var(--accent));
-}
-.login-card .btn-primary { width: 100%; padding: 12px; font-size: 15px; }
-
 
 /* ---------- 字幕可读性(白字加四向黑描边阴影) ---------- */
 .ASS-box, .ASS-box * {
@@ -1390,7 +1215,6 @@ canvas.JASSUB { pointer-events: none !important; }
   .ui-controls { padding: 8px 10px 10px; }
   .ui-progress-row input[type="range"] { height: 24px; }
 
-  .login-brand-img { max-width: 72vw; }
 }
 
 @media (max-width: 768px) {

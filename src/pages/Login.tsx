@@ -112,7 +112,7 @@ export default function Login() {
         <div className="gx-cap-badges">
           <span className="gx-cap-pill">DirectPlay 原画直连</span>
           <span className="gx-cap-pill">WebCodecs / MSE / WASM 三管线</span>
-          <span className="gx-cap-pill">JASSUB 特效字幕</span>
+          <span className="gx-cap-pill">ASS 字幕前端渲染</span>
           <span className="gx-cap-pill">思源黑体</span>
         </div>
 

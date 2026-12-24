@@ -1,9 +1,0 @@
-services:
-  player:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    container_name: emby-web-player
-    ports:
-      - '8080:80'
-    restart: unless-stopped

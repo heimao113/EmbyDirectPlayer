@@ -1,15 +1,14 @@
-把字幕用的字体文件(otf / ttf / woff2)放到本目录,然后在 fonts.json 里登记,例如:
+字幕字体放在本目录,并在 fonts.json 里登记,例如:
 
 {
   "fallback": "思源黑体",
   "fonts": [
-    { "family": "思源黑体", "url": "/fonts/SourceHanSansCN-Regular.otf", "default": true },
-    { "family": "霞鹜文楷", "url": "/fonts/LXGWWenKai-Regular.ttf" }
+    { "family": "思源黑体", "url": "/fonts/SourceHanSansSC-Regular.subset.woff2", "default": true }
   ]
 }
 
 说明:
-- family 必须和 ASS 字幕里 Style 行引用的字体名一致,libass 才能匹配上;
-- 一个字体文件如果内含多个字族名,可以多写几条 family 指向同一个文件;
-- fallback 是缺字体时的兜底字体;
-- Chrome 上播放器还会自动读取本机已安装字体来补缺(Local Font Access,首次会弹授权)。
+- family 必须和 ASS 字幕 Style 行里的字体名一致,播放器会通过 CSS FontFace 注册;
+- 一个字体文件内有多个字族名时,可写多条 family 指向同一文件;
+- 当前播放器使用 woff2(浏览器原生支持),无需再提供 ttf;
+- 体积较大的字体建议只保留实际用到的字族,减少首次加载时间。
