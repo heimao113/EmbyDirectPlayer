@@ -1493,3 +1493,24 @@ img { -webkit-user-drag: none; }
     max-height: calc(100dvh - 74px);
   }
 }
+
+/* 媒体库网格:按可用宽度等分列宽,避免固定 160px 卡片在窗口化时右侧留下不对称空白 */
+.library-page .poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 20px 16px;
+  align-items: start;
+  width: 100%;
+}
+.library-page .poster-grid > .poster-card,
+.library-page .poster-grid > .episode-card {
+  width: 100% !important;
+  max-width: 190px;
+  justify-self: center;
+}
+@media (max-width: 768px) {
+  .library-page .poster-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 16px 12px;
+  }
+}
