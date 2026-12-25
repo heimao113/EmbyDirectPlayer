@@ -75,7 +75,7 @@ const jobs = [
         'case 94212:case 94230:this.decoder=new o.A;break;case 94214:{globalThis.__ewpPgsOpen&&globalThis.__ewpPgsOpen();const pg=s(46564);this.decoder={sendAVPacket:p=>{const fn=globalThis.__ewpPgsPacket;if(fn){const raw=pg.iI(p);fn(raw&&raw.length?raw.slice():new Uint8Array(0),Number(r.f[17](p+8)),Number(r.f[17](p+48)))}return 0},receiveAVFrame:()=>0,flush:()=>{globalThis.__ewpPgsFlush&&globalThis.__ewpPgsFlush();return 0},close:()=>{globalThis.__ewpPgsClose&&globalThis.__ewpPgsClose()}};break}default:return a.r8',
       ],
       [
-        'reset(){this.queue.length=0,this.render.clearAll(),globalThis.__ewpPgsReset&&globalThis.__ewpPgsReset()}',
+        'reset(){this.queue.length=0,this.render.clearAll()}',
         'reset(){this.queue.length=0,this.ended=!1,this.render.clearAll(),globalThis.__ewpPgsReset&&globalThis.__ewpPgsReset()}',
       ],
       [
