@@ -1070,6 +1070,9 @@ export default function PlayerLite() {
       'AbortError',
       'exitFullscreen',
       ' lock',
+      // 移动端切全屏/旋转尺寸瞬间，libmedia 的 2D Canvas 渲染线程可能偶发绘制到刚被回收的 VideoFrame；
+      // 下一帧会自动恢复，不应弹红色崩溃浮层挡住画面。
+      'The VideoFrame has been closed',
     ]
     const benign = (m: string) => BENIGN.some((p) => m.includes(p))
     // MSE(原生 <video>)通道无法解码当前视频时(无 WebGL 降级后常见于 HEVC/不支持的封装):
@@ -2153,16 +2156,19 @@ export default function PlayerLite() {
     const so = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }
     if (!so?.lock) {
       setForceLandscape(true)
+      kickResize()
       return
     }
     so.lock('landscape')
       .then(() => { setForceLandscape(false); kickResize() })
       .catch(() => {
-        if (attempt >= 4) {
+        // 移动端浏览器(如国内内核/夸克/UC/部分 Chrome)若拒绝方向锁，最多快速重试 1 次即立刻切 CSS 横屏
+        if (attempt >= 1) {
           setForceLandscape(true)
+          kickResize()
           return
         }
-        const t = window.setTimeout(() => tryLockLandscape(attempt + 1), 250 * (attempt + 1))
+        const t = window.setTimeout(() => tryLockLandscape(attempt + 1), 150)
         orientRetryRef.current.push(t)
       })
   }, [kickResize])
@@ -2204,16 +2210,24 @@ export default function PlayerLite() {
       }
       const req = el?.requestFullscreen?.bind(el) ?? el?.webkitRequestFullscreen?.bind(el)
       if (!req) {
-        // iOS Safari 等不支持 Fullscreen API：直接走 CSS 模拟横屏，不弹红色错误浮层
+        // iOS Safari 等不支持 Fullscreen API：直接走 CSS 模拟横屏
         setForceLandscape(true)
         kickResize()
         return
       }
+      const so = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }
       Promise.resolve(req()).then(() => {
-        tryLockLandscape(0)
-        kickResize()
+        // 立刻尝试原生横屏锁定(不能等太久，否则丢失用户手势授权)；失败则秒切 CSS 横屏
+        if (so?.lock) {
+          so.lock('landscape')
+            .then(() => { setForceLandscape(false); kickResize() })
+            .catch(() => tryLockLandscape(0))
+        } else {
+          setForceLandscape(true)
+          kickResize()
+        }
       }).catch(() => {
-        // 全屏 API 被移动端浏览器拒绝时静默降级为 CSS 模拟横屏，不弹红色错误浮层
+        // 全屏 API 被移动端浏览器拒绝时静默降级为 CSS 模拟横屏
         setForceLandscape(true)
         kickResize()
       })
