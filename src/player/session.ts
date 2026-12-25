@@ -18,7 +18,33 @@ export interface PlaySession {
 }
 
 const PREFIX = 'ewp/playsession:'
+const LAST_ROUTE_KEY = 'ewp/lastRoute'
 const TTL = 6 * 3600 * 1000
+
+export interface SavedRoutePref {
+  srv?: string
+  routeName?: string
+}
+
+/** 记住用户最近一次选择的播放线路，供首页“继续观看”直点时沿用 */
+export function saveLastRoute(pref: SavedRoutePref): void {
+  try {
+    if (pref.srv) localStorage.setItem(LAST_ROUTE_KEY, JSON.stringify({ srv: pref.srv, routeName: pref.routeName }))
+    else localStorage.removeItem(LAST_ROUTE_KEY)
+  } catch { /* ignore */ }
+}
+
+export function loadLastRoute(): SavedRoutePref | null {
+  try {
+    const raw = localStorage.getItem(LAST_ROUTE_KEY)
+    if (!raw) return null
+    const obj = JSON.parse(raw) as { srv?: unknown; routeName?: unknown }
+    if (typeof obj?.srv !== 'string' || !obj.srv) return null
+    return { srv: obj.srv, routeName: typeof obj.routeName === 'string' ? obj.routeName : undefined }
+  } catch {
+    return null
+  }
+}
 
 export function createPlaySession(sess: Omit<PlaySession, 'created'>): string {
   // 顺手清理过期会话

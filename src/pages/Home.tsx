@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useApp } from '../state'
 import PosterCard from '../components/PosterCard'
 import { cleanLibraryName } from '../utils/libraryName'
+import { createPlaySession, loadLastRoute } from '../player/session'
 import type { BaseItem } from '../api/types'
 import type { EmbyApi } from '../api/emby'
 
@@ -160,25 +161,33 @@ export default function Home() {
         if (cancelled) return
         setResume(r)
         setViews(v)
-        // 推荐位:从「动漫推荐」库随机抽几部(有图的),没有该库时退回 最新+继续观看
+        // 推荐位:从「动漫推荐」库随机抽几部，优先选真正有横版 Backdrop 大图的番剧，
+        // 避免竖版 Primary 海报被宽屏拉伸裁切出大面积纯黑/畸变；不足 5 部再用带 Primary 的补位。
         let pool: BaseItem[] = []
         const recView = v.find((x) => (x.Name ?? '').includes('推荐'))
         if (recView) {
           try {
             const r2 = await api.libraryItems(recView.Id, 0, 40, undefined, 'random')
             if (cancelled) return
-            pool = r2.Items.filter(
-              (it) => it.ImageTags?.Primary || (it.BackdropImageTags?.length ?? 0) > 0,
+            const withBackdrop = r2.Items.filter((it) => (it.BackdropImageTags?.length ?? 0) > 0)
+            const primaryOnly = r2.Items.filter(
+              (it) => !(it.BackdropImageTags?.length ?? 0) && Boolean(it.ImageTags?.Primary),
             )
+            pool = [...withBackdrop, ...primaryOnly]
           } catch {
             /* 拉取失败走兜底 */
           }
         }
         if (cancelled) return
+        const fallbackRaw = [...r.slice(0, 4), ...l.slice(0, 8)]
+        const fallbackOrdered = [
+          ...fallbackRaw.filter((it) => (it.BackdropImageTags?.length ?? 0) > 0),
+          ...fallbackRaw.filter((it) => !(it.BackdropImageTags?.length ?? 0)),
+        ]
         setHeroes(
           pool.length > 0
             ? pool.slice(0, 5)
-            : [...r.slice(0, 2), ...l.slice(0, 5)].slice(0, 5),
+            : fallbackOrdered.slice(0, 5),
         )
         const rows = await Promise.all(
           v.map(async (view): Promise<ViewRow> => {
@@ -226,8 +235,22 @@ export default function Home() {
                 it.Type === 'Episode'
                   ? `S${it.ParentIndexNumber ?? '?'}E${it.IndexNumber ?? '?'} ${it.Name}`
                   : [it.ProductionYear ?? '', it.Type === 'Movie' ? '电影' : ''].filter(Boolean).join(' · ')
+              const openResumeItem = () => {
+                const lastRoute = loadLastRoute()
+                if (lastRoute?.srv) {
+                  const sid = createPlaySession({
+                    itemId: it.Id,
+                    mode: 'direct',
+                    srv: lastRoute.srv,
+                    routeName: lastRoute.routeName,
+                  })
+                  navigate(`/play/${it.Id}?session=${sid}`)
+                } else {
+                  navigate(`/play/${it.Id}`)
+                }
+              }
               return (
-                <div key={it.Id} className="resume-card" onClick={() => navigate(`/play/${it.Id}`)}>
+                <div key={it.Id} className="resume-card" onClick={openResumeItem}>
                   <div className="resume-thumb">
                     {img ? <img loading="lazy" src={img} alt={it.Name} /> : <div className="poster-fallback gradient"><span className="fallback-char">{(it.SeriesName ?? it.Name).slice(0, 1)}</span></div>}
                     <div className="resume-scrim" />

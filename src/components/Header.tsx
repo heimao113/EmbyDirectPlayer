@@ -78,11 +78,13 @@ export default function Header() {
 
   return (
     <header className="app-header">
-      <span className="logo" onClick={() => navigate('/')}>
-        <span className="brand-logo">
-          <img src={`${import.meta.env.BASE_URL}brand/icon.png`} alt="" draggable={false} />
-        </span>
-        <span className="logo-text">{APP_NAME}</span>
+      <span className="logo" onClick={() => navigate('/')} title={APP_NAME}>
+        <img
+          className="header-brand-img"
+          src={`${import.meta.env.BASE_URL}brand/logo.png?v=3`}
+          alt={APP_NAME}
+          draggable={false}
+        />
       </span>
 
       <nav className="nav-pills">

@@ -1,7 +1,10 @@
 import type { AuthResult, BaseItem, PlaybackInfoResponse, QueryParams } from './types'
 
+export type ServerType = 'emby' | 'jellyfin'
+
 export interface AuthInfo {
   server: string // 形如 http://192.168.1.10:8096,不带 /emby 后缀
+  serverType?: ServerType // 默认 emby；自动探测 Jellyfin 时为 jellyfin
   token: string
   userId: string
   userName: string
@@ -69,6 +72,69 @@ export function stripApiKeyFromUrl(raw: string): string {
 }
 
 
+/** 拼接地址 + 可选端口，并归一化(去尾部斜杠和 /emby 后缀;无协议时默认 HTTPS) */
+export function buildServerUrl(hostInput: string, portInput = ''): string {
+  let s = hostInput.trim()
+  if (!s) return ''
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s
+  const p = portInput.trim().replace(/^:+/, '')
+  try {
+    const u = new URL(s)
+    if (p && /^\d+$/.test(p)) u.port = p
+    s = u.toString()
+  } catch {
+    if (p && /^\d+$/.test(p) && !/:\d+(\/|$)/.test(s)) s = `${s}:${p}`
+  }
+  return normalizeServer(s)
+}
+
+/** 从完整服务器地址拆出不含端口的地址与独立端口（供登录页回填） */
+export function splitServerAndPort(rawUrl: string): { host: string; port: string } {
+  const s = rawUrl.trim()
+  if (!s) return { host: '', port: '' }
+  try {
+    const u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s)
+    const port = u.port
+    u.port = ''
+    return { host: normalizeServer(u.toString()), port }
+  } catch {
+    return { host: s, port: '' }
+  }
+}
+
+/** 探测服务器类型(Emby 或 Jellyfin)与公开信息 */
+export async function probeServerInfo(serverRaw: string): Promise<{
+  server: string
+  serverType: ServerType
+  serverName: string
+  version: string
+}> {
+  const server = normalizeServer(serverRaw)
+  // 先探 Emby (/emby/System/Info/Public)，失败或非 JSON 再探 Jellyfin (/System/Info/Public)
+  const tryEndpoint = async (path: string, fallbackType: ServerType) => {
+    const res = await fetch(`${server}${path}`, { cache: 'no-store' })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const info = (await res.json()) as { ServerName?: string; Version?: string; ProductName?: string }
+    const product = (info.ProductName ?? '').toLowerCase()
+    const detected: ServerType = product.includes('jellyfin')
+      ? 'jellyfin'
+      : product.includes('emby')
+        ? 'emby'
+        : fallbackType
+    return {
+      server,
+      serverType: detected,
+      serverName: info.ServerName || 'Media Server',
+      version: info.Version || '',
+    }
+  }
+  try {
+    return await tryEndpoint('/emby/System/Info/Public', 'emby')
+  } catch {
+    return await tryEndpoint('/System/Info/Public', 'jellyfin')
+  }
+}
+
 export class EmbyApi {
   constructor(
     private getAuth: () => AuthInfo | null,
@@ -102,10 +168,15 @@ export class EmbyApi {
     )
   }
 
-  /** 拼接带鉴权的接口 URL(图片等公开资源也可用) */
+  /** 拼接带鉴权的接口 URL(图片等公开资源也可用); Jellyfin 自动去掉 /emby 前缀 */
   url(path: string, params?: QueryParams): string {
-    const base = this.mustAuth().server
-    const u = new URL(base + (path.startsWith('/') ? path : '/' + path))
+    const auth = this.mustAuth()
+    const base = auth.server
+    let normalizedPath = path.startsWith('/') ? path : '/' + path
+    if (auth.serverType === 'jellyfin' && normalizedPath.startsWith('/emby/')) {
+      normalizedPath = normalizedPath.slice(5)
+    }
+    const u = new URL(base + normalizedPath)
     if (params) {
       for (const [k, v] of Object.entries(params)) {
         if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v))
@@ -122,6 +193,8 @@ export class EmbyApi {
     const res = await fetch(this.url(path, opts.params), {
       keepalive: opts.keepalive,
       method: opts.method ?? 'GET',
+      // 禁用浏览器 HTTP 缓存，避免首页/媒体库列表刷新时拿到旧的 JSON 缓存
+      cache: 'no-store',
       // 标准 Authorization 头(内嵌 Token):几乎总在第三方反代的 CORS 白名单里,
       // X-Emby-Token/X-Emby-Authorization 常被拒(预检拦截)
       headers: {
@@ -146,10 +219,21 @@ export class EmbyApi {
     const pw = totp ? `${password}:${totp}` : password
     const server = normalizeServer(serverRaw)
     const deviceId = getOrCreateDeviceId()
-    let res: Response
+
+    // 自动探测服务器类型(Emby 优先，失败自动探测 Jellyfin)
+    let serverType: ServerType = 'emby'
     try {
-      res = await fetch(`${server}/emby/Users/AuthenticateByName`, {
+      const probed = await probeServerInfo(server)
+      serverType = probed.serverType
+    } catch {
+      /* 某些服务器禁用 Public 接口时默认按 Emby 尝试，404 时再自动回退 Jellyfin */
+    }
+
+    const doAuth = (type: ServerType) => {
+      const endpoint = type === 'jellyfin' ? '/Users/AuthenticateByName' : '/emby/Users/AuthenticateByName'
+      return fetch(`${server}${endpoint}`, {
         method: 'POST',
+        cache: 'no-store',
         headers: {
           'Content-Type': 'application/json',
           // 登录请求还没有 token,只带客户端声明
@@ -157,17 +241,30 @@ export class EmbyApi {
         },
         body: JSON.stringify({ Username: username, Pw: pw }),
       })
+    }
+
+    let res: Response
+    try {
+      res = await doAuth(serverType)
+      if (res.status === 404 && serverType === 'emby') {
+        const jfRes = await doAuth('jellyfin')
+        if (jfRes.ok || jfRes.status === 401) {
+          res = jfRes
+          serverType = 'jellyfin'
+        }
+      }
     } catch {
-      throw new Error('无法连接到服务器,请检查地址是否正确、服务是否在线')
+      throw new Error('无法连接到服务器,请检查地址和端口是否正确、服务是否在线')
     }
     if (!res.ok) {
       if (res.status === 401) throw new Error('用户名或密码错误')
-      throw new Error(`登录失败 ${res.status}: ${res.statusText}(请检查服务器地址)`)
+      throw new Error(`登录失败 ${res.status}: ${res.statusText}(请检查服务器地址或端口)`)
     }
     const data = (await res.json()) as AuthResult
     const policy = data.User.Policy as { IsAdministrator?: boolean } | undefined
     return {
       server,
+      serverType,
       token: data.AccessToken,
       userId: data.User.Id,
       userName: data.User.Name,
@@ -232,8 +329,10 @@ export class EmbyApi {
           IncludeItemTypes: 'Movie,Series',
           Recursive: true,
           SearchTerm: searchTerm,
-          // 库浏览默认"最新入库优先",可切按名称/随机
-          SortBy: sort === 'latest' ? 'DateCreated' : sort === 'random' ? 'Random' : 'SortName',
+          // 库浏览默认"最新更新/入库优先":
+          // 对连载剧集(Series),新集入库不会改变 Series 本身的 DateCreated,
+          // 必须用 DateLastContentAdded(子集最新入库时间)优先排序,再用 DateCreated 兜底。
+          SortBy: sort === 'latest' ? 'DateLastContentAdded,DateCreated' : sort === 'random' ? 'Random' : 'SortName',
           SortOrder: sort === 'latest' ? 'Descending' : 'Ascending',
           Fields: 'PrimaryImageAspectRatio,ProductionYear,Overview',
           StartIndex: startIndex,
@@ -373,7 +472,11 @@ export class EmbyApi {
   /** 直连视频/字幕流 URL:不带 api_key,token 改由 load() 的 Authorization 头携带,避免泄露到日志/截图 */
   mediaUrl(path: string, params?: QueryParams): string {
     const a = this.mustAuth()
-    const u = new URL(a.server + (path.startsWith('/') ? path : '/' + path))
+    let normalizedPath = path.startsWith('/') ? path : '/' + path
+    if (a.serverType === 'jellyfin' && normalizedPath.startsWith('/emby/')) {
+      normalizedPath = normalizedPath.slice(5)
+    }
+    const u = new URL(a.server + normalizedPath)
     if (params) {
       for (const [k, v] of Object.entries(params)) {
         if (v !== undefined && v !== null) u.searchParams.set(k, String(v))

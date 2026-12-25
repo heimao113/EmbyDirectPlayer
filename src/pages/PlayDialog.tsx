@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useApp } from '../state'
-import { createPlaySession } from '../player/session'
+import { createPlaySession, saveLastRoute } from '../player/session'
 import { normalizeServer } from '../api/emby'
 import { MIRROR_SERVER } from '../config'
 import { addRoute, clampRouteName, loadRoutes, removeRoute, updateRoute } from '../player/routes'
@@ -433,7 +433,7 @@ export default function PlayDialog({ item, onClose }: { item: BaseItem; onClose:
       const u = new URL(url)
       if (!/^https?:$/.test(u.protocol) || !u.hostname || /\s/.test(raw)) throw new Error('bad')
     } catch {
-      setRouteErr('地址格式不对,类似 https://emby2.example.com')
+      setRouteErr('地址格式不对,类似 https://server2.example.com')
       return
     }
     let name = clampRouteName(newName)
@@ -476,11 +476,13 @@ export default function PlayDialog({ item, onClose }: { item: BaseItem; onClose:
       srv = r?.url
       routeName = r?.name || '主线路'
     }
+    const clampedName = clampRouteName(routeName) || '主线路'
+    saveLastRoute({ srv, routeName: clampedName })
     const sid = createPlaySession({
       itemId: item.Id,
       mode: 'direct',
       srv,
-      routeName: clampRouteName(routeName) || '主线路',
+      routeName: clampedName,
       msId: ms?.Id,
       subIndex: selectedSubIndex ?? undefined,
     })
@@ -645,7 +647,7 @@ export default function PlayDialog({ item, onClose }: { item: BaseItem; onClose:
                 className="pd-input"
                 value={newUrl}
                 onChange={(e) => setNewUrl(e.target.value)}
-                placeholder="https://emby2.example.com"
+                placeholder="https://server2.example.com"
                 onKeyDown={(e) => { if (e.key === 'Enter') saveRoute() }}
               />
               <button className="pd-btn-save" onClick={saveRoute}>{editingId ? '保存修改' : '保存'}</button>

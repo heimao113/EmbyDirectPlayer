@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 /**
- * 银河 + 星点 + 流星动画背景(设计稿「Emby Cinema Pro · 银河毛玻璃」同款)。
+ * 银河 + 星点 + 流星动画背景(「Heimao Player · 银河毛玻璃」主题)。
  * 固定铺满视口,位于所有内容之下;播放页由不透明播放层盖住。
  */
 export default function CosmosBackground() {
