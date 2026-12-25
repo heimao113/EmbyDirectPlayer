@@ -57,4 +57,21 @@ export async function destroyPlayerAndRelease(player: unknown): Promise<void> {
     A[key] = null
   }
   for (const key of READY_KEYS) A[key] = null
+
+  // 关键:libmedia 的 startAudioContext() 会在已有 AudioContext 上重新 addModule()，
+  // 而 AudioWorkletGlobalScope 不允许重复 registerProcessor 同名处理器(Edge 会抛
+  // NotSupportedError: audio-source-processor is already registered)。
+  // 最后一个播放器销毁后同时关闭并清空共享 AudioContext，下一次播放会创建全新上下文
+  // 并重新注册一次 Worklet 模块，既避免重复注册异常也释放音频资源。
+  const ctx = A.audioContext as AudioContext | null | undefined
+  if (ctx) {
+    A.audioContext = null
+    try {
+      const p = ctx.close?.()
+      if (p && typeof p.then === 'function') await p
+      console.info('[cleanup] libmedia AudioContext closed; workers and WASM resources released')
+    } catch (e) {
+      console.warn('[cleanup] close AudioContext failed:', e)
+    }
+  }
 }

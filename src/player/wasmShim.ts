@@ -10,7 +10,12 @@
 function detectRealWebGL(): boolean {
   try {
     const c = document.createElement('canvas')
-    return !!(c.getContext('webgl2') || c.getContext('webgl'))
+    const gl = c.getContext('webgl2') || c.getContext('webgl')
+    if (!gl) return false
+    const alive = !gl.isContextLost()
+    // 探测后立即释放临时上下文，避免多标签页/StrictMode 下占用 WebGL 上下文配额
+    try { gl.getExtension('WEBGL_lose_context')?.loseContext() } catch { /* ignore */ }
+    return alive
   } catch {
     return false
   }

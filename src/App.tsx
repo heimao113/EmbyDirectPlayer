@@ -1,5 +1,5 @@
 import { Suspense, lazy } from 'react'
-import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
+import { Navigate, Outlet, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { useApp } from './state'
 import CosmosBackground from './components/CosmosBackground'
 import Header from './components/Header'
@@ -10,6 +10,16 @@ import Detail from './pages/Detail'
 const PlayerLite = lazy(() => import('./pages/PlayerLite'))
 // 官方 AVPlayerUI 播放页实验:UI 不透传 findBestStream,AAC 声道修复无法注入,
 // 暂不上线。文件保留在 src/pages/PlayerUIPage.tsx 待 libmedia 修复后评估
+
+/**
+ * 播放会话生命周期入口:按媒体 id 给 PlayerLite 分配独立 key。
+ * 这样 SPA 切集/下一集时旧 PlayerLite 完整卸载(停止播放器、释放缓存/Worker),
+ * 新 PlayerLite 重新挂载并创建自己的 AVPlayer,不会出现“旧播放器已销毁、新播放器未创建”。
+ */
+function PlayerRoute() {
+  const { id } = useParams<{ id: string }>()
+  return <PlayerLite key={id ?? 'unknown'} />
+}
 
 function RequireAuth() {
   const { auth } = useApp()
@@ -39,7 +49,7 @@ export default function App() {
               <Route path="/" element={<Home />} />
               <Route path="/library/:id" element={<Library />} />
               <Route path="/item/:id" element={<Detail />} />
-              <Route path="/play/:id" element={<PlayerLite />} />
+              <Route path="/play/:id" element={<PlayerRoute />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

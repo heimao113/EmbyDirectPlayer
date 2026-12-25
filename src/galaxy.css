@@ -918,9 +918,9 @@ img { -webkit-user-drag: none; }
   top: 0;
   height: 100%;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.42);
   pointer-events: none;
-  transition: width 0.35s linear, left 0.35s linear;
+  /* 去掉 left 过渡动画，避免分块合并或 LRU 淘汰时缓存条在进度条上横向乱滑 */
 }
 .ui-track-fill {
   position: absolute;

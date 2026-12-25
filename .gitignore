@@ -13,3 +13,10 @@ public/brand/logo.png
 tools/
 交接文档.md
 评审-GPT.md
+
+# 本地备份、临时测试文件与内部评审/问题汇总文档不入库
+.backups/
+.tmp-*
+EmbyDirectPlayer_*.md
+playback-code-for-review.md
+playback-known-issues.md

@@ -344,7 +344,6 @@ export class EmbyApi {
     itemId: string,
     deviceProfile: unknown,
     startTimeTicks = 0,
-    forceTranscode = false,
     mediaSourceId?: string,
   ): Promise<PlaybackInfoResponse> {
     const uid = this.mustAuth().userId
@@ -363,10 +362,10 @@ export class EmbyApi {
       },
       body: {
         DeviceProfile: deviceProfile,
-        // 浏览器解码能力不足时打开转码通道,让服务器返回 TranscodingUrl
-        EnableDirectPlay: !forceTranscode,
-        EnableDirectStream: !forceTranscode,
-        EnableTranscoding: true,
+        // 严格零转码策略:只允许 Direct Play;关闭 Direct Stream/Remux 与服务器转码
+        EnableDirectPlay: true,
+        EnableDirectStream: false,
+        EnableTranscoding: false,
       },
     })
   }

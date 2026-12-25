@@ -9,6 +9,11 @@
  * - 对外暴露真实网络字节数和缓存区间,供进度条绘制缓存段与速度。
  */
 import AVPlayer from '@libmedia/avplayer'
+import {
+  probeRangeSupport,
+  validateRangeResponse,
+  type RangeProbeSuccess,
+} from './rangeValidation'
 
 export interface CachedByteRange {
   /** 绝对字节偏移(闭区间起点) */
@@ -25,10 +30,18 @@ export interface MemoryCacheIOLoaderOptions {
   prefetchBytes?: number
   /** 缓存内存上限(字节) */
   maxCacheBytes?: number
+  /** 启动/大跳转后向后预取的历史窗口(字节),让首次快退也能命中缓存 */
+  historyBytes?: number
   /** 块大小,默认 1MB */
   chunkSize?: number
   retryCount?: number
   retryInterval?: number
+  /** PlayerLite 预探测的 Range 能力结果;传了就跳过 open() 内重复探测 */
+  preflight?: RangeProbeSuccess
+  /** 非致命提示(如媒体版本变化、历史预取被停用) */
+  onNotice?: (message: string) => void
+  /** Range 响应校验失败(需要回退内置加载器或明确报错) */
+  onRangeError?: (message: string) => void
 }
 
 interface Chunk {
@@ -54,6 +67,13 @@ type WritableBuffer = { length: number; set: (src: ArrayLike<number>, offset?: n
 const CHUNK_DEFAULT = 1024 * 1024
 const PREFETCH_DEFAULT = 8 * 1024 * 1024
 const MAX_CACHE_DEFAULT = 192 * 1024 * 1024
+const HISTORY_DEFAULT = 24 * 1024 * 1024
+const HISTORY_BLOCK = 8 * 1024 * 1024
+/** 大跳转后连续读到这么多数据,才认为这是真正的播放位置(避开读末尾 Cues 之类的探测 seek) */
+const HISTORY_TRIGGER_READ = 1024 * 1024
+/** 重新锚定历史预取的最小跳转距离/最小位置(避免解析器小范围探测频繁重启预取) */
+const HISTORY_REANCHOR_JUMP = 8 * 1024 * 1024
+const HISTORY_MIN_ANCHOR = 8 * 1024 * 1024
 
 // 与 libmedia 的 AVPlayer 使用同一个 CustomIOLoader 基类,确保 load() 的 instanceof 检查通过
 const CustomIOLoaderBase = AVPlayer.IOLoader.CustomIOLoader
@@ -64,6 +84,7 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
   private extName: string
   private prefetchBytes: number
   private maxCacheBytes: number
+  private historyBytes: number
   private chunkSize: number
   private retryCount: number
   private retryInterval: number
@@ -73,12 +94,25 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
   private epoch = 0
   private stopped = false
   private opened = false
+  private preflight: RangeProbeSuccess | null = null
+  private etag = ''
+  private lastModified = ''
+  private onNotice?: (message: string) => void
+  private onRangeError?: (message: string) => void
+  private versionChangeCount = 0
+  private allowLengthOnly = false
 
   private chunks = new Map<number, Chunk>()
   private cacheBytes = 0
   private clock = 0
 
   private fetchTask: FetchTask | null = null
+  private historyTask: FetchTask | null = null
+  private historyStarted = false
+  private historyWindow: { start: number; end: number } | null = null
+  private pendingHistoryAnchor: number | null = null
+  private pendingHistoryRead = 0
+  private preserveOnStop = false
   private netBytes = 0
   private waiters = new Set<() => void>()
 
@@ -89,9 +123,19 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
     this.extName = options.ext || 'mp4'
     this.prefetchBytes = Math.max(1024 * 1024, options.prefetchBytes ?? PREFETCH_DEFAULT)
     this.maxCacheBytes = Math.max(16 * 1024 * 1024, options.maxCacheBytes ?? MAX_CACHE_DEFAULT)
+    this.historyBytes = Math.max(4 * 1024 * 1024, options.historyBytes ?? HISTORY_DEFAULT)
     this.chunkSize = Math.max(256 * 1024, options.chunkSize ?? CHUNK_DEFAULT)
     this.retryCount = options.retryCount ?? 6
     this.retryInterval = options.retryInterval ?? 500
+    this.preflight = options.preflight ?? null
+    this.etag = options.preflight?.etag ?? ''
+    this.lastModified = options.preflight?.lastModified ?? ''
+    this.onNotice = options.onNotice
+    this.onRangeError = options.onRangeError
+    if (options.preflight) {
+      this.totalSize = options.preflight.totalSize
+      this.allowLengthOnly = !options.preflight.contentRangeExposed
+    }
   }
 
   get ext(): string {
@@ -122,6 +166,16 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
     return this.maxCacheBytes
   }
 
+  /** 当前解封装器读取的文件字节偏移 */
+  getCurrentPos(): number {
+    return this.pos
+  }
+
+  /** 探测或响应头确认的文件总字节数(未知时为 null) */
+  getTotalSize(): number | null {
+    return this.totalSize
+  }
+
   /** 当前内存中已缓存的所有字节区间(已合并相邻/重叠段) */
   getCachedRanges(): CachedByteRange[] {
     const keys = Array.from(this.chunks.keys()).sort((a, b) => a - b)
@@ -146,45 +200,26 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
   async open(): Promise<number> {
     if (this.opened) return 0
     this.opened = true
-    try {
-      const head = await fetch(this.url, {
-        method: 'HEAD',
-        headers: this.headers,
-        cache: 'no-store',
-        mode: 'cors',
-      })
-      if (head.ok) {
-        const len = head.headers.get('content-length')
-        const n = len ? Number(len) : 0
-        if (Number.isFinite(n) && n > 0) {
-          this.totalSize = n
-          return 0
-        }
-      }
-      // 某些反代不支持 HEAD:退化为 0-1 字节 Range,优先读 Content-Range
-      const probe = await fetch(this.url, {
-        method: 'GET',
-        headers: { ...this.headers, Range: 'bytes=0-1' },
-        cache: 'no-store',
-        mode: 'cors',
-      })
-      if (probe.ok) {
-        const cr = probe.headers.get('content-range') || ''
-        const m = /\/(\d+)\s*$/.exec(cr)
-        const n = m ? Number(m[1]) : 0
-        try { await probe.body?.cancel() } catch { /* ignore */ }
-        if (Number.isFinite(n) && n > 0) {
-          this.totalSize = n
-          return 0
-        }
-        // 仍拿不到总长度时按未知大小处理,后续根据实际返回字节判断 EOF
-        this.totalSize = null
-        return 0
-      }
-      return -2
-    } catch {
+    if (this.preflight) {
+      this.totalSize = this.preflight.totalSize
+      this.etag = this.preflight.etag
+      this.lastModified = this.preflight.lastModified
+      this.allowLengthOnly = !this.preflight.contentRangeExposed
+      return 0
+    }
+    const probe = await probeRangeSupport(this.url, this.headers)
+    if (probe.mode !== 'cache') {
+      const msg = probe.mode === 'error'
+        ? `无法读取媒体流: ${probe.reason}`
+        : `服务器 Range 响应不规范,无法建立内存缓存: ${probe.reason}`
+      this.onRangeError?.(msg)
       return -2
     }
+    this.totalSize = probe.totalSize
+    this.etag = probe.etag
+    this.lastModified = probe.lastModified
+    this.allowLengthOnly = !probe.contentRangeExposed
+    return 0
   }
 
   async size(): Promise<bigint> {
@@ -207,6 +242,7 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
       if (copied > 0) {
         this.pos += copied
         written += copied
+        this.noteReadProgress(copied)
         continue
       }
 
@@ -245,22 +281,91 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
 
   async seek(pos: bigint | number, _options?: unknown): Promise<number> {
     const n = Number(pos)
+    const prev = this.pos
     let p = Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0
     if (this.totalSize != null) p = Math.min(p, this.totalSize)
     this.pos = p
+    // 每次真正的大跳转都允许重新锚定历史预取(不再是一次性):
+    // - 跳转目标已离开当前预取窗口 → 取消旧后台任务,等新位置连续读出数据后围绕新位置向后预取;
+    // - 解析器在正式播放前的探测 seek(如 MKV 尾部 Cues)→ 只要后续位置变化就替换候选锚点,
+    //   避免把探测位置当成播放位置;连续读出 HISTORY_TRIGGER_READ 后才真正触发。
+    if (this.totalSize != null) {
+      const win = this.historyWindow
+      const inWindow = Boolean(win && p >= win.start && p <= win.end)
+      if (this.historyStarted && !inWindow) {
+        this.cancelHistory()
+        this.historyStarted = false
+        this.historyWindow = null
+      }
+      const jump = Math.abs(p - prev)
+      const hadPending = this.pendingHistoryAnchor != null
+      if (p <= HISTORY_MIN_ANCHOR) {
+        this.pendingHistoryAnchor = null
+        this.pendingHistoryRead = 0
+      } else if (!this.historyStarted && !inWindow && (hadPending || jump > HISTORY_REANCHOR_JUMP)) {
+        this.pendingHistoryAnchor = p
+        this.pendingHistoryRead = 0
+      }
+    }
     this.epoch += 1
     this.cancelFetch()
     this.wake()
     return 0
   }
 
+  /** 看门狗 reload 前调用:让下一次 stop() 保留已缓存分块,避免恢复播放时缓存全部丢失 */
+  preserveCacheForReload(): void {
+    this.preserveOnStop = true
+  }
+
+  /** 若 player.stop() 未实际触发 loader.stop(),清掉保留标记以免卸载时泄漏缓存 */
+  cancelReloadPreservation(): void {
+    this.preserveOnStop = false
+  }
+
+  /** 看门狗 stop() 之后、重新 player.load(loader) 之前调用:复位读取状态但保留分块缓存 */
+  reviveForReload(): void {
+    this.preserveOnStop = false
+    this.stopped = false
+    this.pos = 0
+    this.epoch += 1
+    this.cancelFetch()
+    this.cancelHistory()
+    this.historyStarted = false
+    this.historyWindow = null
+    this.pendingHistoryAnchor = null
+    this.pendingHistoryRead = 0
+    this.wake()
+  }
+
   async stop(): Promise<void> {
+    const preserve = this.preserveOnStop
+    this.preserveOnStop = false
     this.stopped = true
     this.epoch += 1
     this.cancelFetch()
-    this.chunks.clear()
-    this.cacheBytes = 0
+    this.cancelHistory()
+    this.historyStarted = false
+    this.historyWindow = null
+    this.pendingHistoryAnchor = null
+    this.pendingHistoryRead = 0
+    if (!preserve) {
+      this.chunks.clear()
+      this.cacheBytes = 0
+    }
     this.wake()
+  }
+
+  /** 连续读取累计达到阈值后,围绕候选锚点做一次后台向后历史预取 */
+  private noteReadProgress(n: number): void {
+    if (this.historyStarted || this.pendingHistoryAnchor == null) return
+    this.pendingHistoryRead += n
+    if (this.pendingHistoryRead >= HISTORY_TRIGGER_READ) {
+      const anchor = this.pendingHistoryAnchor
+      this.pendingHistoryAnchor = null
+      this.pendingHistoryRead = 0
+      this.startHistoryPrefetch(anchor)
+    }
   }
 
   // ---------- 内部:缓存 ----------
@@ -330,6 +435,12 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
       const to = Math.floor(t.end / this.chunkSize)
       for (let idx = from; idx <= to; idx++) protectedIdx.add(idx)
     }
+    const h = this.historyTask
+    if (h && !h.done && !h.aborted) {
+      const from = Math.floor(h.start / this.chunkSize)
+      const to = Math.floor(h.end / this.chunkSize)
+      for (let idx = from; idx <= to; idx++) protectedIdx.add(idx)
+    }
     if (this.totalSize != null && this.pos < this.totalSize) {
       protectedIdx.add(Math.floor(this.pos / this.chunkSize))
     }
@@ -344,6 +455,45 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
   }
 
   // ---------- 内部:网络 ----------
+
+  private clearCachedData(): void {
+    this.chunks.clear()
+    this.cacheBytes = 0
+  }
+
+  /**
+   * ETag / Last-Modified / 总长度变化:清空旧缓存并更新版本标识,禁止新旧版本字节混合。
+   * - source='main'   : 当前主 fetch 响应已是新版本,继续读取;
+   * - source='history': 历史预取发现版本变化,取消当前主 fetch(由 read() 重新按新版本拉取)并停用本次历史预取。
+   */
+  private handleVersionChange(
+    totalSize: number,
+    etag: string,
+    lastModified: string,
+    source: 'main' | 'history',
+  ): void {
+    this.clearCachedData()
+    if (totalSize > 0) this.totalSize = totalSize
+    if (etag) this.etag = etag
+    if (lastModified) this.lastModified = lastModified
+    this.versionChangeCount += 1
+    this.cancelHistory()
+    this.historyStarted = false
+    this.historyWindow = null
+    this.pendingHistoryAnchor = null
+    this.pendingHistoryRead = 0
+    if (source === 'history') this.cancelFetch()
+    const msg = '检测到媒体文件版本发生变化,已清空旧缓存并按最新版本重新读取。'
+    console.warn('[cache-io]', msg, { totalSize, etag, lastModified, source })
+    this.onNotice?.(msg)
+    this.wake()
+  }
+
+  private rangeValidationError(message: string, fallback: boolean): Error & { fallback?: boolean } {
+    const err = new Error(message) as Error & { fallback?: boolean }
+    err.fallback = fallback
+    return err
+  }
 
   private cancelFetch(): void {
     const t = this.fetchTask
@@ -380,7 +530,6 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
   }
 
   private async runFetch(task: FetchTask): Promise<void> {
-    const limit = task.end + 1
     let attempt = 0
     while (!task.aborted && !this.stopped && this.epoch === task.epoch) {
       if (attempt > 0) {
@@ -398,12 +547,43 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
           cache: 'no-store',
           mode: 'cors',
         })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        if (res.status === 200 && task.start !== 0) throw new Error('server does not support Range')
-        if (!res.body) throw new Error('empty response body')
+        const validation = validateRangeResponse(
+          {
+            status: res.status,
+            contentRange: res.headers.get('content-range'),
+            contentLength: res.headers.get('content-length'),
+            etag: res.headers.get('etag'),
+            lastModified: res.headers.get('last-modified'),
+          },
+          {
+            expectedStart: task.start,
+            expectedEnd: task.end,
+            totalSize: this.totalSize,
+            etag: this.etag,
+            lastModified: this.lastModified,
+            allowLengthOnly: this.allowLengthOnly,
+          },
+        )
+        if (!validation.ok) {
+          try { await res.body?.cancel() } catch { /* ignore */ }
+          throw this.rangeValidationError(`Range 响应校验失败: ${validation.reason}`, validation.fallback)
+        }
+        if (validation.versionChanged) {
+          this.handleVersionChange(validation.totalSize, validation.etag, validation.lastModified, 'main')
+          if (this.totalSize != null && task.start >= this.totalSize) {
+            throw this.rangeValidationError('媒体文件版本变化后目标范围超出新文件长度', true)
+          }
+        }
+        if (!res.body) {
+          throw this.rangeValidationError('Range 响应缺少响应体', true)
+        }
         reader = res.body.getReader()
         task.reader = reader
-        let offset = task.start
+        const start = validation.range.start
+        const expectedEnd = validation.range.end
+        const expectedBytes = validation.expectedBytes
+        let offset = start
+        let received = 0
         for (;;) {
           const { value, done } = await reader.read()
           if (task.aborted || this.stopped || this.epoch !== task.epoch) {
@@ -412,28 +592,44 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
           }
           if (done) break
           if (!value || value.length === 0) continue
-          const remain = limit - offset
+          const remain = expectedBytes - received
           if (remain <= 0) break
           const take = Math.min(value.length, remain)
           this.writeCache(offset, take === value.length ? value : value.subarray(0, take))
           this.netBytes += take
           offset += take
-          if (offset >= limit) {
+          received += take
+          if (received >= expectedBytes) {
             try { await reader.cancel() } catch { /* ignore */ }
             break
           }
         }
         if (task.aborted || this.stopped || this.epoch !== task.epoch) return
-        if (offset < limit) {
-          // 服务端提前结束(常见于请求范围超出文件尾)
-          if (this.totalSize == null) this.totalSize = offset
-          task.end = Math.min(task.end, offset - 1)
+        if (received !== expectedBytes || offset !== start + expectedBytes) {
+          throw this.rangeValidationError(
+            `Range 响应体长度不一致(期望 ${expectedBytes} 字节, 实际 ${received} 字节)`,
+            true,
+          )
         }
+        // 部分反代可能返回比请求更短但合法的 206 范围:接受并使用实际返回范围,
+        // 后续 read() 会从新位置发起下一段 Range 请求。
+        task.end = Math.min(task.end, expectedEnd)
         task.done = true
         this.wake()
         return
       } catch (e) {
         if (task.aborted || this.stopped || this.epoch !== task.epoch) return
+        const fallbackable = Boolean((e as { fallback?: boolean })?.fallback)
+        if (fallbackable) {
+          this.clearCachedData()
+          task.error = e
+          task.done = true
+          this.wake()
+          const msg = e instanceof Error ? e.message : String(e)
+          console.warn('[cache-io] fatal range validation error', msg)
+          this.onRangeError?.(msg)
+          return
+        }
         attempt += 1
         if (attempt > this.retryCount) {
           task.error = e
@@ -446,6 +642,176 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
         if (task.reader === reader) task.reader = null
       }
     }
+  }
+
+  // ---------- 历史预取:从锚点向前(时间轴后方)按块倒序拉取 ----------
+
+  private startHistoryPrefetch(anchor: number): void {
+    if (this.stopped || this.historyStarted || this.historyTask) return
+    const total = this.totalSize
+    if (total == null) return
+    const end = Math.min(total, Math.max(0, anchor))
+    const start = Math.max(0, Math.floor(Math.max(0, end - this.historyBytes) / this.chunkSize) * this.chunkSize)
+    if (end - start < 2 * 1024 * 1024) return
+    // 已经缓存了大部分窗口时无需重复下载(例如从 0 起播后的顺序缓存)
+    let covered = 0
+    for (const r of this.getCachedRanges()) {
+      const s = Math.max(start, r.start)
+      const e = Math.min(end, r.end)
+      if (e > s) covered += e - s
+    }
+    if (end - start - covered < 2 * 1024 * 1024) return
+    this.historyStarted = true
+    this.historyWindow = { start, end }
+    const task: FetchTask = {
+      start,
+      end: end - 1,
+      epoch: this.epoch,
+      controller: null,
+      reader: null,
+      done: false,
+      aborted: false,
+      error: null,
+    }
+    this.historyTask = task
+    void this.runHistoryFetch(task)
+  }
+
+  private async runHistoryFetch(task: FetchTask): Promise<void> {
+    let endExclusive = task.end + 1
+    while (!task.aborted && !this.stopped && endExclusive > task.start) {
+      const blockStart = Math.max(
+        task.start,
+        Math.floor(Math.max(task.start, endExclusive - HISTORY_BLOCK) / this.chunkSize) * this.chunkSize,
+      )
+      const from = Math.min(blockStart, endExclusive - 1)
+      const to = endExclusive - 1
+      let attempt = 0
+      let ok = false
+      let fatal = false
+      while (!task.aborted && !this.stopped) {
+        if (attempt > 0) {
+          await this.delay(Math.min(4000, this.retryInterval * attempt))
+          if (task.aborted || this.stopped) return
+        }
+        const controller = new AbortController()
+        task.controller = controller
+        let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+        try {
+          const res = await fetch(this.url, {
+            method: 'GET',
+            headers: { ...this.headers, Range: `bytes=${from}-${to}` },
+            signal: controller.signal,
+            cache: 'no-store',
+            mode: 'cors',
+          })
+          const validation = validateRangeResponse(
+            {
+              status: res.status,
+              contentRange: res.headers.get('content-range'),
+              contentLength: res.headers.get('content-length'),
+              etag: res.headers.get('etag'),
+              lastModified: res.headers.get('last-modified'),
+            },
+            {
+              expectedStart: from,
+              expectedEnd: to,
+              totalSize: this.totalSize,
+              etag: this.etag,
+              lastModified: this.lastModified,
+              allowLengthOnly: this.allowLengthOnly,
+            },
+          )
+          if (!validation.ok) {
+            try { await res.body?.cancel() } catch { /* ignore */ }
+            throw this.rangeValidationError(`历史预取 Range 校验失败: ${validation.reason}`, validation.fallback)
+          }
+          if (validation.range.end !== to) {
+            try { await res.body?.cancel() } catch { /* ignore */ }
+            throw this.rangeValidationError(
+              `历史预取返回范围不完整(期望到 ${to}, 实际到 ${validation.range.end})`,
+              true,
+            )
+          }
+          if (validation.versionChanged) {
+            this.handleVersionChange(validation.totalSize, validation.etag, validation.lastModified, 'history')
+            try { await res.body?.cancel() } catch { /* ignore */ }
+            return
+          }
+          if (!res.body) throw this.rangeValidationError('历史预取响应缺少响应体', true)
+          reader = res.body.getReader()
+          task.reader = reader
+          const expectedBytes = validation.expectedBytes
+          let offset = from
+          let received = 0
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (task.aborted || this.stopped) {
+              try { await reader.cancel() } catch { /* ignore */ }
+              return
+            }
+            if (done) break
+            if (!value || value.length === 0) continue
+            const remain = expectedBytes - received
+            if (remain <= 0) break
+            const take = Math.min(value.length, remain)
+            this.writeCache(offset, take === value.length ? value : value.subarray(0, take))
+            this.netBytes += take
+            offset += take
+            received += take
+            if (received >= expectedBytes) {
+              try { await reader.cancel() } catch { /* ignore */ }
+              break
+            }
+          }
+          if (task.aborted || this.stopped) return
+          if (received !== expectedBytes) {
+            throw this.rangeValidationError(
+              `历史预取响应体长度不一致(期望 ${expectedBytes} 字节, 实际 ${received} 字节)`,
+              true,
+            )
+          }
+          ok = true
+          break
+        } catch (e) {
+          if (task.aborted || this.stopped) return
+          const fallbackable = Boolean((e as { fallback?: boolean })?.fallback)
+          if (fallbackable) {
+            const msg = e instanceof Error ? e.message : String(e)
+            console.warn('[cache-io] history prefetch disabled:', msg)
+            this.onNotice?.(`历史预取已停用: ${msg}`)
+            fatal = true
+            break
+          }
+          attempt += 1
+          if (attempt > this.retryCount) {
+            fatal = true
+            break
+          }
+        } finally {
+          try { reader?.releaseLock?.() } catch { /* ignore */ }
+          if (task.reader === reader) task.reader = null
+        }
+      }
+      if (!ok || fatal) break
+      endExclusive = from
+    }
+    task.done = true
+    task.controller = null
+    task.reader = null
+    if (this.historyTask === task) this.historyTask = null
+  }
+
+  private cancelHistory(): void {
+    const t = this.historyTask
+    if (!t) return
+    t.aborted = true
+    try { t.controller?.abort() } catch { /* ignore */ }
+    try {
+      const p = t.reader?.cancel()
+      if (p && typeof p.catch === 'function') void p.catch(() => {})
+    } catch { /* ignore */ }
+    this.historyTask = null
   }
 
   private delay(ms: number): Promise<void> {

@@ -131,7 +131,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,${fn},${m.fontSize},&H00FFFFFF,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,${m.outline},${m.shadow},2,${m.marginH},${m.marginH},${m.marginV},1
-Style: Jp,${fn},${Math.round(m.fontSize * 0.68)},&H00FFFFFF,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,${Number((m.outline * 0.75).toFixed(1))},${m.shadow},2,${m.marginH},${m.marginH},${m.marginV},1
+Style: Jp,${fn},${Math.round(m.fontSize * 0.68)},&H00FFFFFF,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,${Number((m.outline * 0.75).toFixed(1))},${m.shadow},2,${m.marginH},${m.marginH},${m.marginV + Math.round(m.fontSize * 0.95)},1
 Style: Sign,${fn},${Math.round(m.fontSize * 0.78)},&H00FFFFFF,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,${Number((m.outline * 0.85).toFixed(1))},${m.shadow},8,${m.marginH},${m.marginH},${Math.max(24, Math.round(m.resY / 24))},1
 
 [Events]
@@ -478,6 +478,11 @@ function parseSubtitleEvents(raw: string, fmt: 'ass' | 'srt' | 'vtt' | 'ttml'): 
       const bodyLines = sanitizeAssTextToLines(rawBody)
       if (Number.isFinite(start) && Number.isFinite(end) && end > start && bodyLines.length > 0) {
         const style = (parts[styleIdx] ?? '').trim()
+        // 显式顶部对齐(n7/8/9 或旧式 5/6/7)的对白在固定格式里走顶部 Sign,
+        // 避免同一时间叠加在底部对白上造成重影/重叠(常见于双语 OP/ED 的顶部译文)。
+        const topAligned =
+          /\\an[789](?!\d)/i.test(rawBody) ||
+          /\\a[567](?!\d)/i.test(rawBody)
         events.push({
           start,
           end,
@@ -485,6 +490,7 @@ function parseSubtitleEvents(raw: string, fmt: 'ass' | 'srt' | 'vtt' | 'ttml'): 
           style,
           // 画面标注/注释/标题类样式统一走顶部 Sign;OP/ED 歌词仍按底部对白处理,避免把歌词挪到顶部
           sign:
+            topAligned ||
             /(?:^|[^a-z])(sign|staff|note|screen|title|tips|comment|bg|top)(?:[^a-z]|$)/i.test(style) ||
             /(注|注释|标题|字幕组|特效|屏幕|告示)/.test(style),
         })
