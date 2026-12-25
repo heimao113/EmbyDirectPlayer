@@ -296,10 +296,25 @@ export class EmbyApi {
 
   async resumeItems(limit = 12): Promise<BaseItem[]> {
     const uid = this.mustAuth().userId
+    // 多拉一点用于前端去重（多库/多版本同集可能返回多条不同 Id 的记录），去重后再截断到 limit
     const r = await this.request<{ Items: BaseItem[] }>(`/emby/Users/${uid}/Items/Resume`, {
-      params: { Limit: limit, MediaTypes: 'Video', Fields: 'PrimaryImageAspectRatio,BasicSyncInfo' },
+      params: { Limit: Math.max(limit * 2, 24), MediaTypes: 'Video', Fields: 'PrimaryImageAspectRatio,BasicSyncInfo' },
     })
-    return r.Items ?? []
+    const raw = r.Items ?? []
+    const seen = new Set<string>()
+    const deduped: BaseItem[] = []
+    for (const it of raw) {
+      const key =
+        it.Type === 'Episode'
+          ? `ep|${(it.SeriesName ?? '').trim().toLowerCase()}|${it.ParentIndexNumber ?? ''}|${it.IndexNumber ?? ''}|${(it.Name ?? '').trim().toLowerCase()}`
+          : `mv|${(it.Name ?? '').trim().toLowerCase()}|${it.ProductionYear ?? ''}`
+      if (seen.has(it.Id) || seen.has(key)) continue
+      seen.add(it.Id)
+      seen.add(key)
+      deduped.push(it)
+      if (deduped.length >= limit) break
+    }
+    return deduped
   }
 
   async latestItems(limit = 18): Promise<BaseItem[]> {

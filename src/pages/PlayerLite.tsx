@@ -85,6 +85,16 @@ const I = {
   nextEp: (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" /></svg>
   ),
+  episodes: (
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <line x1="8" y1="6" x2="21" y2="6" />
+      <line x1="8" y1="12" x2="21" y2="12" />
+      <line x1="8" y1="18" x2="21" y2="18" />
+      <circle cx="4" cy="6" r="1" fill="currentColor" />
+      <circle cx="4" cy="12" r="1" fill="currentColor" />
+      <circle cx="4" cy="18" r="1" fill="currentColor" />
+    </svg>
+  ),
   back10: (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M11 19l-9-7 9-7v14z" />
@@ -306,17 +316,20 @@ export default function PlayerLite() {
   const [item, setItem] = useState<BaseItem | null>(null)
   const itemRef = useRef<BaseItem | null>(null)
   useEffect(() => { itemRef.current = item }, [item])
-  // 上一集 / 下一集(按当前 Series + Season 列表计算相邻集)
+  // 上一集 / 下一集 + 选集列表(按当前 Series + Season 列表计算)
   const [epNav, setEpNav] = useState<{ prev?: string; next?: string }>({})
+  const [seasonEpisodes, setSeasonEpisodes] = useState<BaseItem[]>([])
   useEffect(() => {
     let cancelled = false
     setEpNav({})
+    setSeasonEpisodes([])
     const curItem = item
     if (!curItem || curItem.Type !== 'Episode' || !curItem.SeriesId || !curItem.SeasonId) return
     ;(async () => {
       try {
         const eps = await api.episodes(curItem.SeriesId!, curItem.SeasonId!)
         if (cancelled) return
+        setSeasonEpisodes(eps)
         const idx = eps.findIndex((x) => x.Id === curItem.Id)
         if (idx < 0) return
         setEpNav({
@@ -344,6 +357,16 @@ export default function PlayerLite() {
   }, [navigate, viaMirror, sessionRouteName])
   const goPrevEp = useCallback(() => { if (epNav.prev) navigateToEpisode(epNav.prev) }, [epNav.prev, navigateToEpisode])
   const goNextEp = useCallback(() => { if (epNav.next) navigateToEpisode(epNav.next) }, [epNav.next, navigateToEpisode])
+  /** 返回当前影片/番剧的详情页(剧集分集跳 SeriesId 详情页，电影/单集跳自身详情页，信息未就绪时退回 navigate(-1)) */
+  const goToDetail = useCallback(() => {
+    const curItem = itemRef.current
+    const detailId =
+      curItem?.Type === 'Episode' && curItem.SeriesId
+        ? curItem.SeriesId
+        : curItem?.Id || itemId
+    if (detailId) navigate(`/item/${detailId}`)
+    else navigate(-1)
+  }, [navigate, itemId])
   const [src, setSrc] = useState<SrcInfo | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [errText, setErrText] = useState('')
@@ -370,6 +393,8 @@ export default function PlayerLite() {
   const pgsActiveRef = useRef(false)
   const [pgsActive, setPgsActive] = useState(false)
   const textSubTracksMetaRef = useRef<MediaStream[]>([])
+  // 字幕 HTTP 接口是否被 CORS/网络拦截：触发后立即止损不再遍历刷请求，改走 MKV/MP4 内嵌文本字幕轨兜底
+  const subHttpBlockedRef = useRef(false)
   const [stage, setStage] = useState(() => (viaMirror ? '正在建立播放链路(备用线路)…' : '正在建立播放链路…'))
   const [badge, setBadge] = useState('')
   // 控制栏状态
@@ -414,7 +439,7 @@ export default function PlayerLite() {
   // 已装载的 (embyIndex|strip|size) → 内核 streamId 缓存，避免热切换字号/双语时重复堆积外挂任务
   const extSubVariantIdRef = useRef<Map<string, number>>(new Map())
   const [showControls, setShowControls] = useState(true)
-  const [openMenu, setOpenMenu] = useState<'audio' | 'speed' | 'sub' | 'more' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'ep' | 'audio' | 'speed' | 'sub' | 'more' | null>(null)
   const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string }>>([])
   const [selectedAudioId, setSelectedAudioId] = useState(-1)
   // 播放链路统计(打开后长久保活,seek/拖动不影响)
@@ -566,6 +591,10 @@ export default function PlayerLite() {
         console.info(`[subtitle] 按需提取(固定格式 ${resX}x${resY}):轨 ${pick.Index} ${pick.Codec} ${Math.round(content.length / 1024)}KB`)
         return { source: file, lang, title, embyIndex: pick.Index }
       } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (/Failed to fetch|NetworkError|Load failed|CORS/i.test(msg)) {
+          subHttpBlockedRef.current = true
+        }
         console.warn('[subtitle] 轨道提取失败,跳过', pick.Index, e)
         return null
       }
@@ -586,6 +615,7 @@ export default function PlayerLite() {
     const pickedGraphic = Boolean(picked && isBitmapSubtitleCodec(picked.Codec))
     const text = allSubs.filter((x) => !isBitmapSubtitleCodec(x.Codec))
     textSubTracksMetaRef.current = text
+    subHttpBlockedRef.current = false
     rawSubsRef.current = []
     fallbackSubCuesRef.current = []
     extSubStreamIdOfRef.current = new Map()
@@ -621,13 +651,23 @@ export default function PlayerLite() {
     preferredSubEmbyRef.current = best.Index
     const built = await fetchAndBuildTextSub(best, ms)
     if (built) return [built]
-    // 默认轨提取失败时，顺序回退尝试其余文本轨中的第一条可用轨
+    // 若字幕接口被 CORS/网络拦截，立刻止损，不再遍历其余十多条字幕轨刷报错；
+    // 后续 attachSubtitles() 会自动回退到 MKV/MP4 容器内嵌的 SRT/ASS 文本字幕轨。
+    if (subHttpBlockedRef.current) {
+      console.warn('[subtitle] 字幕 HTTP 接口被跨域/网络拦截，已中止其余外挂抓取并准备回退容器内嵌字幕')
+      return []
+    }
+    // 非 CORS 失败(例如单轨 404/空内容)时，顺序回退尝试其余文本轨中的第一条可用轨
     for (const candidate of text) {
       if (candidate.Index === best.Index) continue
       const alt = await fetchAndBuildTextSub(candidate, ms)
       if (alt) {
         preferredSubEmbyRef.current = alt.embyIndex
         return [alt]
+      }
+      if (subHttpBlockedRef.current) {
+        console.warn('[subtitle] 字幕 HTTP 接口被跨域/网络拦截，已中止剩余字幕轨尝试')
+        break
       }
     }
     return []
@@ -653,11 +693,43 @@ export default function PlayerLite() {
     console.info('[subtitle] 软渲染字幕解析:', embyIndex, fallbackSubCuesRef.current.length, '条')
   }, [])
 
-  // 装载全部外挂字幕并捕获各自的内核流 id(逐个 diff),随后选中优先轨
+  // 装载全部外挂字幕并捕获各自的内核流 id(逐个 diff),随后选中优先轨；
+  // 若外挂 HTTP 拉取失败(如服务端未配字幕 CORS)，自动回退选择容器内嵌的 SRT/ASS 文本字幕流。
   const attachSubtitles = useCallback(async () => {
     const player = playerRef.current
     const subs = extSubsLoadedRef.current
-    if (!player || subs.length === 0) return
+    if (!player) return
+    if (subs.length === 0) {
+      if (CAN_STREAM_RENDER) return
+      const wanted = preferredSubEmbyRef.current
+      if (wanted < 0) return
+      interface LibStreamLike { id: number; index?: number; mediaType?: string; codecparProxy?: { codecId?: unknown } }
+      const streams = (player.getStreams?.() ?? []) as unknown as LibStreamLike[]
+      const embeddedSubs = streams.filter(
+        (x) =>
+          String(x.mediaType ?? '').toLowerCase() === 'subtitle' &&
+          isSubtitleCodecSupportedByKernel(player as unknown as SubtitlePlayerLike, x.codecparProxy?.codecId),
+      )
+      const target = embeddedSubs.find((s) => Number(s.index) === wanted) ?? embeddedSubs[0]
+      if (!target) return
+      const tryEmbedded = async () => {
+        if (playerRef.current !== player) return
+        const res = await selectSubtitleChecked(player as unknown as SubtitlePlayerLike, target.id)
+        if (playerRef.current !== player) return
+        if (res.ok) {
+          player.setSubtitleEnable(true)
+          const matchedIndex = Number(target.index)
+          setSelectedSubEmby(Number.isFinite(matchedIndex) ? matchedIndex : wanted)
+          setSubOn(true)
+          setSubtitleNotice('')
+          console.info(`[subtitle] 外挂字幕不可用，已自动回退容器内嵌文本字幕: 轨 ${target.index} (streamId=${target.id})`)
+        }
+      }
+      ;[300, 900, 1800, 3000].forEach((d) => {
+        window.setTimeout(() => { void tryEmbedded() }, d)
+      })
+      return
+    }
     if (CAN_STREAM_RENDER) {
       const wanted = preferredSubEmbyRef.current
       applyFallbackSubTrack(wanted)
@@ -1230,8 +1302,8 @@ export default function PlayerLite() {
           const idx = eps.findIndex((x) => x.Id === curItem.Id)
           const next = eps.slice(idx + 1).find((x) => !x.UserData?.Played)
           if (next) navigateToEpisode(next.Id)
-          else navigate(-1)
-        } catch { navigate(-1) }
+          else goToDetail()
+        } catch { goToDetail() }
       })()
     }
 
@@ -1256,7 +1328,7 @@ export default function PlayerLite() {
       player.off?.(Events.TIME, onTime)
       player.off?.(Events.ENDED, onEnded)
     }
-  }, [api, itemId, navigate, navigateToEpisode, smartPlay, seekCtl])
+  }, [api, itemId, navigate, navigateToEpisode, goToDetail, smartPlay, seekCtl])
 
   // ---------- 初始化:媒体信息 + 严格零转码播放决策 ----------
   useEffect(() => {
@@ -2456,14 +2528,37 @@ export default function PlayerLite() {
       setOpenMenu(null)
       armHide()
     }
-    // 尚未按需下载过该文本轨:点击时才抓取、转换、装载并选中
+    // 尚未按需下载过该文本轨:点击时先尝试按需抓取；若被 CORS 拦截或抓取失败，直接回退容器内嵌文本字幕流
     const itemRaw = rawSubsRef.current.find((x) => x.embyIndex === embyIndex)
+    const fallbackToEmbeddedText = () => {
+      interface LibStreamLike { id: number; index?: number; mediaType?: string; codecparProxy?: { codecId?: unknown } }
+      const streams = (player.getStreams?.() ?? []) as unknown as LibStreamLike[]
+      const embedded = streams.find(
+        (s) =>
+          String(s.mediaType ?? '').toLowerCase() === 'subtitle' &&
+          Number(s.index) === embyIndex &&
+          isSubtitleCodecSupportedByKernel(player as unknown as SubtitlePlayerLike, s.codecparProxy?.codecId),
+      )
+      if (embedded) {
+        console.info(`[subtitle] 轨 ${embyIndex} 改用容器内嵌文本字幕流 (streamId=${embedded.id})`)
+        applyTrack(embedded.id)
+        return true
+      }
+      return false
+    }
     if (!itemRaw && meta && ms) {
       setOpenMenu(null)
       armHide()
+      if (subHttpBlockedRef.current && fallbackToEmbeddedText()) return
       void (async () => {
         const built = await fetchAndBuildTextSub(meta, ms)
-        if (!built || playerRef.current !== player) return
+        if (playerRef.current !== player) return
+        if (!built) {
+          if (!fallbackToEmbeddedText()) {
+            setSubtitleNotice(`字幕轨 ${embyIndex} 加载失败（服务器可能拦截跨域字幕请求，且容器内未找到对应内嵌轨）。`)
+          }
+          return
+        }
         const snap = () =>
           new Set(
             (player.getStreams?.() ?? [])
@@ -2479,12 +2574,12 @@ export default function PlayerLite() {
             extSubStreamIdOfRef.current.set(embyIndex, newId)
             extSubVariantIdRef.current.set(`${embyIndex}|${subPrefSig(getBilingualStripPref(), getSubtitleSizePref())}`, newId)
             applyTrack(newId)
-          } else {
+          } else if (!fallbackToEmbeddedText()) {
             applyTrack(undefined)
           }
         } catch (e) {
           console.warn('[subtitle] 按需装载字幕轨失败:', embyIndex, e)
-          setSubtitleNotice(`字幕轨 ${embyIndex} 加载失败。`)
+          if (!fallbackToEmbeddedText()) setSubtitleNotice(`字幕轨 ${embyIndex} 加载失败。`)
         }
       })()
       return
@@ -2863,7 +2958,7 @@ export default function PlayerLite() {
           }
           break
         case 'Escape':
-          if (!document.fullscreenElement) navigate(-1)
+          if (!document.fullscreenElement) goToDetail()
           break
       }
     }
@@ -2876,7 +2971,7 @@ export default function PlayerLite() {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keyup', onKeyUp)
     }
-  }, [navigate, commitSeek, startBoost, endBoost, togglePlay])
+  }, [goToDetail, commitSeek, startBoost, endBoost, togglePlay])
 
   // 无 WebGL MediaStream 软渲染模式:DOM overlay 绘制固定格式 ASS 字幕(该模式 libmedia 不建内置字幕渲染器)
   useEffect(() => {
@@ -3117,7 +3212,7 @@ export default function PlayerLite() {
     >
       {item && (
         <div className={`ui-top ${!showControls && status === 'ready' && !paused ? 'ui-hidden' : ''}`}>
-          <button className="back-pill" onClick={() => navigate(-1)}>← 返回</button>
+          <button className="back-pill" onClick={goToDetail}>← 返回</button>
           <span className="ui-title">
             {item.Type === 'Episode' && item.SeriesName
               ? `${item.SeriesName} 第${item.ParentIndexNumber ?? '?'}季 第${item.IndexNumber ?? '?'}集 ${item.Name}`
@@ -3302,6 +3397,53 @@ export default function PlayerLite() {
             </button>
             <span className="ui-time">{fmt(cur)} / {fmt(dur)}</span>
             <div className="ui-flex" />
+
+            {/* 选集卡片(仅剧集且大于 1 集时显示) */}
+            {seasonEpisodes.length > 1 && (
+              <div className="ui-menu-box">
+                <button
+                  onClick={(e) => { e.stopPropagation(); setOpenMenu(openMenu === 'ep' ? null : 'ep') }}
+                  title="选集"
+                  className={`ui-ep-picker-btn ${openMenu === 'ep' ? 'ui-on' : ''}`}
+                >
+                  {I.episodes}
+                  <span className="ui-ep-picker-label">选集</span>
+                </button>
+                {openMenu === 'ep' && (
+                  <div className="ui-menu ui-ep-card" onClick={(e) => e.stopPropagation()}>
+                    <div className="ui-sub-head">
+                      <span>
+                        {item?.ParentIndexNumber != null ? `第 ${item.ParentIndexNumber} 季` : '剧集列表'}
+                        <small className="ui-ep-total"> · 共 {seasonEpisodes.length} 集</small>
+                      </span>
+                    </div>
+                    <div className="ui-ep-list">
+                      {seasonEpisodes.map((ep, idx) => {
+                        const isCur = ep.Id === itemId
+                        const no = ep.IndexNumber ?? idx + 1
+                        const played = Boolean(ep.UserData?.Played)
+                        return (
+                          <button
+                            key={ep.Id}
+                            type="button"
+                            className={`ui-ep-item ${isCur ? 'ui-on' : ''} ${played && !isCur ? 'is-played' : ''}`}
+                            onClick={() => {
+                              setOpenMenu(null)
+                              if (!isCur) navigateToEpisode(ep.Id)
+                            }}
+                            title={`第${no}集 ${ep.Name}`}
+                          >
+                            <span className="ui-ep-no">{String(no).padStart(2, '0')}</span>
+                            <span className="ui-ep-name">{ep.Name}</span>
+                            {isCur && <span className="ui-ep-playing">播放中</span>}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 字幕设置卡片 */}
             <div className="ui-menu-box">
@@ -3569,7 +3711,7 @@ export default function PlayerLite() {
           >
             重试
           </button>
-          <button onClick={() => navigate(-1)}>返回</button>
+          <button onClick={goToDetail}>返回</button>
         </div>
       )}
     </div>

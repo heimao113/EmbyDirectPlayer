@@ -46,13 +46,15 @@ export function getSubtitleSizePref(): SubtitleSizePreset {
 }
 
 const KANA_RE = /[\u3040-\u30FF\uFF66-\uFF9D]/
-const TS_RE = /(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/
+// 兼容完整 HH:MM:SS[.,]mmm 与 WebVTT/部分 SRT 省略小时的 MM:SS[.,]mmm（也容忍无毫秒整数秒）
+const TS_RE = /(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\s*-->\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?/
 const ASS_TS = /Dialogue:[^,]*,\s*(\d+):(\d{2}):(\d{2})[.,](\d{1,3})\s*,\s*(\d+):(\d{2}):(\d{2})[.,](\d{1,3})/
 
 export function subFormat(codec?: string): string {
   if (!codec) return 'srt'
   const c = codec.toLowerCase().trim()
-  if (c === 'subrip') return 'srt'
+  if (c === 'subrip' || c === 'mov_text' || c === 'tx3g' || c === 'text') return 'srt'
+  if (c === 'webvtt') return 'vtt'
   return c
 }
 
@@ -253,8 +255,8 @@ export function textSubToAss(content: string, resX = 1280, resY = 720, fontname 
       i++
       continue
     }
-    const start = toAssTime(m[1], m[2], m[3], m[4])
-    const end = toAssTime(m[5], m[6], m[7], m[8])
+    const start = toAssTime(m[1] ?? '0', m[2], m[3], m[4] ?? '0')
+    const end = toAssTime(m[5] ?? '0', m[6], m[7], m[8] ?? '0')
     i++
     const text: string[] = []
     while (i < lines.length && lines[i].trim() !== '' && !TS_RE.test(lines[i])) {
@@ -547,26 +549,36 @@ function parseSubtitleEvents(raw: string, fmt: 'ass' | 'srt' | 'vtt' | 'ttml'): 
     return events
   }
 
-  // SRT / VTT
+  // SRT / VTT（兼容 NOTE/STYLE/REGION 块、缺小时时间戳 MM:SS.mmm、{\an8} 顶置标注、无序号块）
   const lines = normalized.split('\n')
   let i = 0
   while (i < lines.length) {
+    const curTrim = lines[i].trim()
+    // 跳过 WebVTT 的 NOTE / STYLE / REGION 元数据块
+    if (/^(?:NOTE|STYLE|REGION)(?:\s|$)/i.test(curTrim)) {
+      i++
+      while (i < lines.length && lines[i].trim() !== '') i++
+      continue
+    }
     const m = lines[i].match(TS_RE)
     if (!m) {
       i++
       continue
     }
-    const start = assTimeToSec(`${m[1]}:${m[2]}:${m[3]}.${m[4]}`)
-    const end = assTimeToSec(`${m[5]}:${m[6]}:${m[7]}.${m[8]}`)
+    const start = assTimeToSec(`${m[1] ?? '0'}:${m[2].padStart(2, '0')}:${m[3]}.${(m[4] ?? '0').padEnd(3, '0')}`)
+    const end = assTimeToSec(`${m[5] ?? '0'}:${m[6].padStart(2, '0')}:${m[7]}.${(m[8] ?? '0').padEnd(3, '0')}`)
     i++
     const body: string[] = []
+    let isTopSign = false
     while (i < lines.length && lines[i].trim() !== '' && !TS_RE.test(lines[i])) {
+      // 识别 SRT 里常见的顶部对齐标签 {\an8} / {\an7} / {\an9}
+      if (/\{\\an[789]\}/i.test(lines[i])) isTopSign = true
       const t = cleanLine(lines[i])
       if (t) body.push(t)
       i++
     }
     if (Number.isFinite(start) && Number.isFinite(end) && end > start && body.length > 0) {
-      events.push({ start, end, lines: body })
+      events.push({ start, end, lines: body, ...(isTopSign ? { sign: true } : {}) })
     }
   }
   return events
