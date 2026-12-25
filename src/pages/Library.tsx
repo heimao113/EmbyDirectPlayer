@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useApp } from '../state'
 import PosterCard from '../components/PosterCard'
@@ -16,22 +16,27 @@ export default function Library() {
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const reqGenRef = useRef(0)
 
   const [sort, setSort] = useState<'latest' | 'name'>('latest')
 
   const load = useCallback(
     async (startIndex: number, replace: boolean) => {
       if (!id && !searchTerm) return
+      const myGen = ++reqGenRef.current
       setLoading(true)
+      setError('')
       try {
         const parentId = searchTerm ? undefined : id
         const r = await api.libraryItems(parentId ?? '', startIndex, PAGE_SIZE, searchTerm, sort)
+        if (reqGenRef.current !== myGen) return
         setItems((prev) => (replace ? r.Items : [...prev, ...r.Items]))
         setTotal(r.TotalRecordCount)
       } catch (e) {
+        if (reqGenRef.current !== myGen) return
         setError(e instanceof Error ? e.message : String(e))
       } finally {
-        setLoading(false)
+        if (reqGenRef.current === myGen) setLoading(false)
       }
     },
     [api, id, searchTerm, sort],
@@ -39,7 +44,8 @@ export default function Library() {
 
   useEffect(() => {
     setItems([])
-    load(0, true)
+    void load(0, true)
+    return () => { reqGenRef.current += 1 }
   }, [load])
 
   const title = searchTerm ? `搜索“${searchTerm}”` : '媒体库'

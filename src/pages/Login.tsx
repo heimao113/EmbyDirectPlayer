@@ -32,6 +32,7 @@ export default function Login() {
   )
   const [username, setUsername] = useState(remembered.username)
   const [password, setPassword] = useState(remembered.password)
+  const [totp, setTotp] = useState('')
   const [remember, setRemember] = useState(remembered.remember)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -77,7 +78,7 @@ export default function Login() {
         setBusy(false)
         return
       }
-      const info = await api.login(serverAddr(), username.trim(), password)
+      const info = await api.login(serverAddr(), username.trim(), password, totp.trim())
       localStorage.setItem('emby-web-player/lastServer', info.server)
       if (remember) {
         localStorage.setItem(REMEMBER_KEY, JSON.stringify({ username: username.trim(), password }))
@@ -165,6 +166,19 @@ export default function Login() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
+          />
+        </div>
+
+        <div className="gx-field">
+          <label htmlFor="lc-totp">两步验证码（选填，未开启 2FA 留空）</label>
+          <input
+            id="lc-totp"
+            className="glass-input"
+            value={totp}
+            onChange={(e) => setTotp(e.target.value)}
+            placeholder="6 位动态码"
+            inputMode="numeric"
+            autoComplete="one-time-code"
           />
         </div>
 

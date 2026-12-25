@@ -71,6 +71,7 @@ export default function Detail() {
 
   useEffect(() => {
     if (!id) return
+    let cancelled = false
     setItem(null)
     setSeasons([])
     setSeasonId(null)
@@ -82,19 +83,26 @@ export default function Detail() {
     api
       .item(id)
       .then(async (it) => {
+        if (cancelled) return
         setItem(it)
         setFav(Boolean(it.UserData?.IsFavorite))
         if (it.Type === 'Series') {
           const ss = await api.seasons(it.Id)
+          if (cancelled) return
           setSeasons(ss)
           // 默认选第 1 季正片(uhd 行为),没有正片再选第一个
           const s1 = ss.find((x) => x.IndexNumber === 1) ?? ss[0]
           if (s1) setSeasonId(s1.Id)
         }
         // 更多推荐(相似接口为空时按同体裁兜底;失败静默隐藏该板块)
-        api.similar(it.Id, it.Genres, 12).then(setSimilar).catch(() => {})
+        api.similar(it.Id, it.Genres, 12).then((sim) => {
+          if (!cancelled) setSimilar(sim)
+        }).catch(() => {})
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+      })
+    return () => { cancelled = true }
   }, [api, id])
 
   useEffect(() => {
@@ -102,10 +110,14 @@ export default function Detail() {
       setEpisodes([])
       return
     }
+    let cancelled = false
     // episodes 需要 SeriesId(路径)+ SeasonId(过滤),剧集详情页两者都有
     if (item?.Type === 'Series' && item.Id) {
-      api.episodes(item.Id, seasonId).then(setEpisodes).catch(() => setEpisodes([]))
+      api.episodes(item.Id, seasonId)
+        .then((eps) => { if (!cancelled) setEpisodes(eps) })
+        .catch(() => { if (!cancelled) setEpisodes([]) })
     }
+    return () => { cancelled = true }
   }, [api, seasonId, item])
 
   // 简介溢出检测:只有实际被截断(超过 4 行)时才显示「展开」按钮

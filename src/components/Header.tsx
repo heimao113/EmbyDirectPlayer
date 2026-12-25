@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useApp } from '../state'
+import { APP_NAME } from '../config'
 import AnimalAvatar, { AVATARS, DEFAULT_AVATAR, isValidAvatar } from './AnimalAvatar'
 import { cleanLibraryName } from '../utils/libraryName'
 import type { BaseItem } from '../api/types'
@@ -81,7 +82,7 @@ export default function Header() {
         <span className="brand-logo">
           <img src={`${import.meta.env.BASE_URL}brand/icon.png`} alt="" draggable={false} />
         </span>
-        <span className="logo-text">HEIMAO</span>
+        <span className="logo-text">{APP_NAME}</span>
       </span>
 
       <nav className="nav-pills">

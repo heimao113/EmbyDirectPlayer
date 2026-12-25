@@ -500,29 +500,49 @@ function parseSubtitleEvents(raw: string, fmt: 'ass' | 'srt' | 'vtt' | 'ttml'): 
   }
 
   if (fmt === 'ttml') {
-    const text = normalized
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-    const lines = decodeHtmlEntities(text).split('\n')
-    let i = 0
-    while (i < lines.length) {
-      const m = lines[i].match(TS_RE)
-      if (!m) {
-        i++
-        continue
+    const parseTtmlTime = (rawTime?: string | null): number => {
+      if (!rawTime) return NaN
+      const t = rawTime.trim()
+      const hms = t.match(/^(\d+):(\d{2}):(\d{2})(?:[.,](\d+))?$/)
+      if (hms) {
+        const frac = hms[4] ? Number(`0.${hms[4]}`) : 0
+        return Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3]) + frac
       }
-      const start = assTimeToSec(`${m[1]}:${m[2]}:${m[3]}.${m[4]}`)
-      const end = assTimeToSec(`${m[5]}:${m[6]}:${m[7]}.${m[8]}`)
-      i++
-      const body: string[] = []
-      while (i < lines.length && lines[i].trim() !== '' && !TS_RE.test(lines[i])) {
-        const t = cleanLine(lines[i])
-        if (t) body.push(t)
-        i++
+      const secM = t.match(/^(\d+(?:\.\d+)?)s$/i)
+      if (secM) return Number(secM[1])
+      const msM = t.match(/^(\d+(?:\.\d+)?)ms$/i)
+      if (msM) return Number(msM[1]) / 1000
+      const minM = t.match(/^(\d+(?:\.\d+)?)m$/i)
+      if (minM) return Number(minM[1]) * 60
+      const tickM = t.match(/^(\d+)t$/i)
+      if (tickM) return Number(tickM[1]) / 10_000_000
+      return NaN
+    }
+    const pRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi
+    let m: RegExpExecArray | null
+    while ((m = pRe.exec(normalized)) !== null) {
+      const attrs = m[1] ?? ''
+      const inner = m[2] ?? ''
+      const beginAttr = attrs.match(/\bbegin\s*=\s*["']([^"']+)["']/i)?.[1]
+      const endAttr = attrs.match(/\bend\s*=\s*["']([^"']+)["']/i)?.[1]
+      const durAttr = attrs.match(/\bdur\s*=\s*["']([^"']+)["']/i)?.[1]
+      const start = parseTtmlTime(beginAttr)
+      let end = parseTtmlTime(endAttr)
+      if (!Number.isFinite(end) && Number.isFinite(start)) {
+        const d = parseTtmlTime(durAttr)
+        if (Number.isFinite(d) && d > 0) end = start + d
       }
-      if (Number.isFinite(start) && Number.isFinite(end) && end > start && body.length > 0) {
-        events.push({ start, end, lines: body })
-      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
+      const text = decodeHtmlEntities(
+        inner
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<[^>]*>/g, ''),
+      )
+      const body = text
+        .split('\n')
+        .map((l) => cleanLine(l))
+        .filter(Boolean)
+      if (body.length > 0) events.push({ start, end, lines: body })
     }
     return events
   }
@@ -751,10 +771,11 @@ export function toUnifiedAss(raw: string, resX: number, resY: number): string {
   const fmt = sniffSubtitleFormat(raw)
   if (fmt === 'ass') return normalizeAss(stripBilingualEnabled ? stripJapaneseEvents(raw) : raw)
   if (fmt === 'ttml') {
-    const text = raw
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<[^>]*>/g, '')
-    return textSubToAss(decodeHtmlEntities(text), resX, resY)
+    const evs = parseSubtitleEvents(raw, 'ttml')
+    const body = evs
+      .map((e) => `Dialogue: 0,${secToAssTime(e.start)},${secToAssTime(e.end)},Default,,0,0,0,,${escapeAssDialogueText(e.lines)}`)
+      .join('\n')
+    return ASS_HEADER(resX, resY, '思源黑体') + body + '\n'
   }
   return textSubToAss(raw, resX, resY)
 }

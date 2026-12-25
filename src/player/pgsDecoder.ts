@@ -515,7 +515,7 @@ export class PgsDecoder {
   }
 }
 
-/** 将 PgsDisplaySet 等比 letterbox 对齐绘制到 overlay canvas */
+/** 将 PgsDisplaySet 等比 letterbox 对齐绘制到 overlay canvas，支持用户字号缩放 */
 export function renderPgsToCanvas(
   canvas: HTMLCanvasElement,
   ds: PgsDisplaySet | null,
@@ -523,6 +523,7 @@ export function renderPgsToCanvas(
   containerHeight: number,
   videoWidth: number,
   videoHeight: number,
+  sizeScale = 1,
 ): void {
   const cw = Math.max(1, Math.round(containerWidth))
   const ch = Math.max(1, Math.round(containerHeight))
@@ -556,15 +557,26 @@ export function renderPgsToCanvas(
 
   const sx = drawW / (ds.screenWidth || refW)
   const sy = drawH / (ds.screenHeight || refH)
+  const scale = Number.isFinite(sizeScale) && sizeScale > 0.5 && sizeScale <= 1.5 ? sizeScale : 1
 
   ctx.imageSmoothingEnabled = true
   for (const item of ds.items) {
-    ctx.drawImage(
-      item.canvas,
-      offsetX + item.x * sx,
-      offsetY + item.y * sy,
-      item.width * sx,
-      item.height * sy,
-    )
+    const baseW = item.width * sx
+    const baseH = item.height * sy
+    const baseX = offsetX + item.x * sx
+    const baseY = offsetY + item.y * sy
+    if (scale === 1) {
+      ctx.drawImage(item.canvas, baseX, baseY, baseW, baseH)
+    } else {
+      // 以字幕块水平居中、底边对齐(上半屏字幕顶边对齐)做缩放，避免缩放后跑出画面外
+      const w = baseW * scale
+      const h = baseH * scale
+      const isTop = baseY + baseH / 2 < offsetY + drawH * 0.45
+      const x = Math.max(offsetX, Math.min(offsetX + drawW - w, baseX - (w - baseW) / 2))
+      const y = isTop
+        ? Math.max(offsetY, baseY)
+        : Math.max(offsetY, Math.min(offsetY + drawH - h, baseY + baseH - h))
+      ctx.drawImage(item.canvas, x, y, w, h)
+    }
   }
 }

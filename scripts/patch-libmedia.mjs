@@ -86,9 +86,11 @@ const jobs = [
   },
 ]
 
+let missed = 0
 for (const job of jobs) {
   if (!fs.existsSync(job.file)) {
-    console.warn(`[patch-libmedia] ${path.basename(job.file)} not found, skip`)
+    console.error(`[patch-libmedia] ${path.basename(job.file)} not found`)
+    missed += 1
     continue
   }
   let src = fs.readFileSync(job.file, 'utf8')
@@ -96,7 +98,8 @@ for (const job of jobs) {
   for (const [from, to] of job.rules) {
     if (src.includes(to)) continue
     if (!src.includes(from)) {
-      console.warn(`[patch-libmedia] ${path.basename(job.file)}: target snippet not found; libmedia version may have changed: ${from.slice(0, 60)}`)
+      console.error(`[patch-libmedia] ${path.basename(job.file)}: target snippet not found; libmedia version may have changed: ${from.slice(0, 60)}`)
+      missed += 1
       continue
     }
     src = src.replace(from, to)
@@ -107,4 +110,8 @@ for (const job of jobs) {
   } else {
     console.log(`[patch-libmedia] ${path.basename(job.file)} already patched (${job.label})`)
   }
+}
+if (missed > 0) {
+  console.error(`[patch-libmedia] ${missed} patch rule(s) failed; aborting so broken libmedia is not built.`)
+  process.exit(1)
 }

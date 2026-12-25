@@ -154,8 +154,10 @@ export default function Home() {
   const [heroes, setHeroes] = useState<BaseItem[]>([])
 
   useEffect(() => {
+    let cancelled = false
     Promise.all([api.resumeItems(), api.latestItems(), api.views()])
       .then(async ([r, l, v]) => {
+        if (cancelled) return
         setResume(r)
         setViews(v)
         // 推荐位:从「动漫推荐」库随机抽几部(有图的),没有该库时退回 最新+继续观看
@@ -164,6 +166,7 @@ export default function Home() {
         if (recView) {
           try {
             const r2 = await api.libraryItems(recView.Id, 0, 40, undefined, 'random')
+            if (cancelled) return
             pool = r2.Items.filter(
               (it) => it.ImageTags?.Primary || (it.BackdropImageTags?.length ?? 0) > 0,
             )
@@ -171,6 +174,7 @@ export default function Home() {
             /* 拉取失败走兜底 */
           }
         }
+        if (cancelled) return
         setHeroes(
           pool.length > 0
             ? pool.slice(0, 5)
@@ -186,9 +190,13 @@ export default function Home() {
             }
           }),
         )
+        if (cancelled) return
         setViewRows(rows.filter((x) => x.items.length > 0))
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+      })
+    return () => { cancelled = true }
   }, [api])
 
   if (error) return <div className="page-error">加载失败:{error}</div>

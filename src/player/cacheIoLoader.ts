@@ -195,6 +195,15 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
     return out
   }
 
+  /** 是否存在正在从网络拉取数据的主任务或历史预取任务 */
+  isFetching(): boolean {
+    const m = this.fetchTask
+    if (m && !m.done && !m.aborted) return true
+    const h = this.historyTask
+    if (h && !h.done && !h.aborted) return true
+    return false
+  }
+
   // ---------- CustomIOLoader 协议 ----------
 
   async open(): Promise<number> {
@@ -680,6 +689,17 @@ export class MemoryCacheIOLoader extends CustomIOLoaderBase {
   private async runHistoryFetch(task: FetchTask): Promise<void> {
     let endExclusive = task.end + 1
     while (!task.aborted && !this.stopped && endExclusive > task.start) {
+      // 主播放流正在从网络拉取数据时让路，避免弱网/跨境反代下后台历史预取与主拉流争抢带宽
+      while (
+        !task.aborted &&
+        !this.stopped &&
+        this.fetchTask &&
+        !this.fetchTask.done &&
+        !this.fetchTask.aborted
+      ) {
+        await this.delay(250)
+      }
+      if (task.aborted || this.stopped) return
       const blockStart = Math.max(
         task.start,
         Math.floor(Math.max(task.start, endExclusive - HISTORY_BLOCK) / this.chunkSize) * this.chunkSize,

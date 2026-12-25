@@ -20,7 +20,8 @@ import { CAN_STREAM_RENDER, HAS_REAL_WEBGL } from '../player/wasmShim'
 import AVPlayer, { Events } from '@libmedia/avplayer'
 import { AVCodecID } from '@libmedia/avutil/enum'
 import { useApp } from '../state'
-import { loadPlaySession } from '../player/session'
+import { createPlaySession, loadPlaySession } from '../player/session'
+import { markWebCodecsUnsupported, probeWebCodecsVideoSupport } from '../player/codecProbe'
 import type { BaseItem, MediaSource, MediaStream } from '../api/types'
 import { buildDeviceProfile } from '../player/deviceProfile'
 import { resolvePlayback, type ResolvedDirectPlay } from '../player/playbackResolver'
@@ -167,6 +168,12 @@ const VIDEO_CODEC_ID: Record<string, number> = {
   mpeg4: AVCodecID.AV_CODEC_ID_MPEG4,
 }
 const VIDEO_CODEC_IDS = new Set(Object.values(VIDEO_CODEC_ID))
+
+const PGS_SIZE_SCALE: Record<SubtitleSizePreset, number> = {
+  sm: 0.85,
+  md: 1,
+  lg: 1.15,
+}
 
 /** 音频编码 → AVCodecID(Emby MediaStream.Index 与 libmedia stream.index 映射失败时的兜底匹配) */
 const AUDIO_CODEC_ID: Record<string, number> = {
@@ -322,8 +329,21 @@ export default function PlayerLite() {
   }, [api, item])
   const hasPrevEp = Boolean(epNav.prev)
   const hasNextEp = Boolean(epNav.next)
-  const goPrevEp = useCallback(() => { if (epNav.prev) navigate(`/play/${epNav.prev}`) }, [epNav.prev, navigate])
-  const goNextEp = useCallback(() => { if (epNav.next) navigate(`/play/${epNav.next}`) }, [epNav.next, navigate])
+  const navigateToEpisode = useCallback((nextId: string) => {
+    if (viaMirror || sessionRouteName) {
+      const sid = createPlaySession({
+        itemId: nextId,
+        mode: 'direct',
+        srv: viaMirror || undefined,
+        routeName: sessionRouteName || undefined,
+      })
+      navigate(`/play/${nextId}?session=${sid}`)
+      return
+    }
+    navigate(`/play/${nextId}`)
+  }, [navigate, viaMirror, sessionRouteName])
+  const goPrevEp = useCallback(() => { if (epNav.prev) navigateToEpisode(epNav.prev) }, [epNav.prev, navigateToEpisode])
+  const goNextEp = useCallback(() => { if (epNav.next) navigateToEpisode(epNav.next) }, [epNav.next, navigateToEpisode])
   const [src, setSrc] = useState<SrcInfo | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [errText, setErrText] = useState('')
@@ -355,6 +375,8 @@ export default function PlayerLite() {
   // 控制栏状态
   const [paused, setPaused] = useState(false)
   const [cur, setCur] = useState(0)
+  const curRef = useRef(0)
+  useEffect(() => { curRef.current = cur }, [cur])
   const [dur, setDur] = useState(0)
   const durRef = useRef(0)
   useEffect(() => { durRef.current = dur }, [dur])
@@ -386,7 +408,11 @@ export default function PlayerLite() {
   const preferredSubEmbyRef = useRef(0)
   // 通道升级计数:变更触发 init effect 完整重新 resolve
   const [resolveNonce, setResolveNonce] = useState(0)
+  // hardReload 恢复计数:触发位图字幕(PGS)等 effect 重新检查挂载
+  const [reloadNonce, setReloadNonce] = useState(0)
   const extSubStreamIdOfRef = useRef<Map<number, number>>(new Map())
+  // 已装载的 (embyIndex|strip|size) → 内核 streamId 缓存，避免热切换字号/双语时重复堆积外挂任务
+  const extSubVariantIdRef = useRef<Map<string, number>>(new Map())
   const [showControls, setShowControls] = useState(true)
   const [openMenu, setOpenMenu] = useState<'audio' | 'speed' | 'sub' | 'more' | null>(null)
   const [audioTracks, setAudioTracks] = useState<Array<{ id: number; label: string }>>([])
@@ -427,7 +453,15 @@ export default function PlayerLite() {
   const resumeVerifyTimerRef = useRef<number | null>(null)
   const bitrateHistRef = useRef<number[]>([])
   const rxPrevRef = useRef<{ bytes: number; t: number } | null>(null)
-  const liveRxRef = useRef<{ bytes: number; t: number; loader?: MemoryCacheIOLoader | null } | null>(null)
+  const liveRxRef = useRef<{
+    samples: Array<{ bytes: number; t: number }>
+    lastActiveBps: number
+    lastActiveAt: number
+    loader?: MemoryCacheIOLoader | null
+  } | null>(null)
+  // 最近一次有效锚定(时间秒 <-> 文件字节偏移):seek 瞬间 currentTime 与 posByte 可能短暂失步，
+  // 用上一次可信锚点或线性估算兜底，避免缓存条在 seek 后突然消失或错位。
+  const cacheAnchorRef = useRef<{ sec: number; byte: number } | null>(null)
   const cacheLoaderRef = useRef<MemoryCacheIOLoader | null>(null)
   const bufBaseBytesRef = useRef(0)
   const bufBaseSecRef = useRef(0)
@@ -555,6 +589,7 @@ export default function PlayerLite() {
     rawSubsRef.current = []
     fallbackSubCuesRef.current = []
     extSubStreamIdOfRef.current = new Map()
+    extSubVariantIdRef.current = new Map()
 
     // 立即用元数据填充字幕菜单(文本轨 + 位图轨)，不发多余字幕网络请求
     setSubMenuTracks(
@@ -656,6 +691,12 @@ export default function PlayerLite() {
       known = nowIds
     }
     extSubStreamIdOfRef.current = idOf
+    const curSig = subPrefSig(getBilingualStripPref(), getSubtitleSizePref())
+    const variantMap = new Map<string, number>()
+    for (const [eIdx, sid] of idOf.entries()) {
+      variantMap.set(`${eIdx}|${curSig}`, sid)
+    }
+    extSubVariantIdRef.current = variantMap
     const syncPreferred = async () => {
       if (playerRef.current !== player) return
       const wanted = preferredSubEmbyRef.current
@@ -871,9 +912,9 @@ export default function PlayerLite() {
       enableWebGPU: false,
       enableHardware: true,
       enableWebCodecs: true,
-      // 60 秒预读:给 192MB 内存缓存留出约一半空间保存近期已播数据,快退/快进能命中缓存;
-      // 120 秒预读队列几乎占满整个缓存,快退必然重新下载且多占约 100MB WASM 内存
-      preLoadTime: 60,
+      // 20 秒预读:主线程已有 MemoryCacheIOLoader 分块缓存(桌面 192MB / 移动 96MB),
+      // 缩小 libmedia 内部 demux 队列可显著降低 Worker WASM 堆占用,同时不损失快退命中率。
+      preLoadTime: 20,
       audioWorkletBufferLength: coarsePointerRef.current ? 40 : 10,
       checkUseMSE: () => (CAN_STREAM_RENDER ? false : useMseRef.current),
     } as never)
@@ -1188,7 +1229,7 @@ export default function PlayerLite() {
           const eps = await api.episodes(curItem.SeriesId, curItem.SeasonId)
           const idx = eps.findIndex((x) => x.Id === curItem.Id)
           const next = eps.slice(idx + 1).find((x) => !x.UserData?.Played)
-          if (next) navigate(`/play/${next.Id}`)
+          if (next) navigateToEpisode(next.Id)
           else navigate(-1)
         } catch { navigate(-1) }
       })()
@@ -1215,7 +1256,7 @@ export default function PlayerLite() {
       player.off?.(Events.TIME, onTime)
       player.off?.(Events.ENDED, onEnded)
     }
-  }, [api, itemId, navigate, smartPlay, seekCtl])
+  }, [api, itemId, navigate, navigateToEpisode, smartPlay, seekCtl])
 
   // ---------- 初始化:媒体信息 + 严格零转码播放决策 ----------
   useEffect(() => {
@@ -1339,6 +1380,29 @@ export default function PlayerLite() {
           if (Number(player.getStatus?.() ?? 0) !== 0) await player.stop(true)
         } catch { /* ignore */ }
         const v0 = (msRef.current?.MediaStreams ?? []).find((x) => x.Type === 'Video')
+        // WebCodecs 预检:Edge 无系统 HEVC 10bit 扩展时直接关闭本次会话的 WebCodecs/硬解尝试,
+        // 一步到位启动多线程 WASM 软解,彻底避免硬解报错回退丢首帧与二次 seek。
+        if (v0) {
+          const wc = await probeWebCodecsVideoSupport({
+            codec: v0.Codec,
+            profile: v0.Profile,
+            level: (v0 as { Level?: number }).Level,
+            bitDepth: v0.BitDepth,
+            width: v0.Width,
+            height: v0.Height,
+          })
+          if (cancelled) return
+          const opts = (player as unknown as { options?: { enableWebCodecs?: boolean; enableHardware?: boolean } }).options
+          if (opts) {
+            opts.enableWebCodecs = wc.supported
+            opts.enableHardware = wc.supported
+          }
+          console.info('[player] WebCodecs preflight:', wc)
+          if (!wc.supported) {
+            const cid = VIDEO_CODEC_ID[(v0.Codec ?? '').toLowerCase()]
+            if (cid !== undefined) WASM_VDEC_USED.add(cid)
+          }
+        }
         const br = v0?.BitRate ?? 0
         const preload = Math.min(64 * 1024 * 1024, Math.max(8 * 1024 * 1024, Math.round((br / 8) * 20)))
         const headers = api.streamHeaders()
@@ -1384,6 +1448,7 @@ export default function PlayerLite() {
                 cacheLoaderRef.current = loader
                 loadSource = loader
                 liveRxRef.current = null
+                cacheAnchorRef.current = null
                 setCacheSegs([])
               } catch (e) {
                 console.warn('[cache-io] 初始化失败,回退内置拉流', e)
@@ -1409,7 +1474,6 @@ export default function PlayerLite() {
           },
         } as never)
         if (cancelled) return
-        setStatus('ready')
         try {
           const streams = (playerRef.current?.getStreams?.() ?? []) as unknown as Array<{
             id: number
@@ -1735,7 +1799,7 @@ export default function PlayerLite() {
       cancelled = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [status, itemId, sessionSubIndex])
+  }, [status, itemId, sessionSubIndex, reloadNonce])
 
   // ---------- 进度上报(开始 + 每 10 秒) ----------
   useEffect(() => {
@@ -1831,6 +1895,7 @@ export default function PlayerLite() {
         },
       } as never)
       await attachSubtitles()
+      setReloadNonce((n) => n + 1)
       if (atSec > 0) {
         void player.seek(BigInt(Math.round(atSec * 1000))).catch(() => {})
         window.setTimeout(() => {
@@ -2118,6 +2183,47 @@ export default function PlayerLite() {
     }, coarse ? 8000 : 3000)
   }, [])
 
+  // 监测实际加载的视频解码器 WASM 资源(供诊断面板准确区分 WebCodecs 硬解 vs WASM 软解，
+  // 并在运行时把 WebCodecs 实际回退的编码规格写入会话负缓存，避免切集/重载反复失败)
+  useEffect(() => {
+    const scanUrl = (url: string) => {
+      const m = /\/wasm\/decode\/([a-z0-9_]+)(?:-[a-z0-9]+)?\.wasm/i.exec(url)
+      if (!m) return
+      const name = m[1].toLowerCase()
+      const cid = VIDEO_CODEC_ID[name]
+      if (cid !== undefined && VIDEO_CODEC_IDS.has(cid)) {
+        WASM_VDEC_USED.add(cid)
+        const v0 = (msRef.current?.MediaStreams ?? []).find((x) => x.Type === 'Video')
+        if (v0 && VIDEO_CODEC_ID[(v0.Codec ?? '').toLowerCase()] === cid) {
+          markWebCodecsUnsupported({
+            codec: v0.Codec,
+            profile: v0.Profile,
+            level: (v0 as { Level?: number }).Level,
+            bitDepth: v0.BitDepth,
+            width: v0.Width,
+            height: v0.Height,
+          })
+        }
+      }
+    }
+    try {
+      for (const entry of performance.getEntriesByType('resource')) {
+        scanUrl(entry.name)
+      }
+    } catch { /* ignore */ }
+    if (typeof PerformanceObserver === 'undefined') return
+    let obs: PerformanceObserver | null = null
+    try {
+      obs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) scanUrl(entry.name)
+      })
+      obs.observe({ type: 'resource', buffered: true })
+    } catch { /* ignore */ }
+    return () => {
+      try { obs?.disconnect() } catch { /* ignore */ }
+    }
+  }, [src])
+
   useEffect(() => {
     if (status !== 'ready') return
     const surface = surfaceRef.current
@@ -2131,20 +2237,22 @@ export default function PlayerLite() {
       onDoubleTap: (zone) => {
         setShowControls(true)
         armHide()
-        if (zone === 'l') { commitSeek(Math.max(0, cur - 10)); flashSeek('l') }
-        else if (zone === 'r') { commitSeek(Math.min(dur || 1e9, cur + 10)); flashSeek('r') }
+        const c = curRef.current
+        const d = durRef.current
+        if (zone === 'l') { commitSeek(Math.max(0, c - 10)); flashSeek('l') }
+        else if (zone === 'r') { commitSeek(Math.min(d || 1e9, c + 10)); flashSeek('r') }
         else togglePlay()
       },
       onLongPressStart: () => startBoost(),
       onLongPressEnd: () => endBoost(),
-      onVolume: (f) => { playerRef.current?.setVolume(f); setVolume(f); setMuted(f === 0) },
+      onVolume: (f) => changeVolume(f),
       onBrightness: () => { /* 亮度遮罩由手势模块内部渲染 */ },
-      onScrubPreview: (deltaSec) => setCur(Math.max(0, Math.min(dur || 1e9, cur + deltaSec))),
-      onScrubCommit: (deltaSec) => commitSeek(Math.max(0, Math.min(dur || 1e9, cur + deltaSec))),
-      getVolume: () => volume,
+      onScrubPreview: (deltaSec) => setCur(Math.max(0, Math.min(durRef.current || 1e9, curRef.current + deltaSec))),
+      onScrubCommit: (deltaSec) => commitSeek(Math.max(0, Math.min(durRef.current || 1e9, curRef.current + deltaSec))),
+      getVolume: () => volumeRef.current,
     })
     return detach
-  }, [status, armHide, cur, dur, commitSeek, startBoost, endBoost, volume, togglePlay, flashSeek])
+  }, [status, armHide, commitSeek, startBoost, endBoost, changeVolume, togglePlay, flashSeek])
 
   useEffect(() => {
     if (status !== 'ready') return
@@ -2176,6 +2284,14 @@ export default function PlayerLite() {
     const player = playerRef.current
     const itemRaw = rawSubsRef.current.find((x) => x.embyIndex === embyIndex)
     if (!player || !itemRaw) return null
+    const sig = subPrefSig(nextStrip, nextSize)
+    const cacheKey = `${embyIndex}|${sig}`
+    const cachedId = extSubVariantIdRef.current.get(cacheKey)
+    if (cachedId !== undefined) {
+      extSubStreamIdOfRef.current.set(embyIndex, cachedId)
+      itemRaw.sig = sig
+      return cachedId
+    }
     const content = toFixedFormatAss(itemRaw.raw, itemRaw.resX, itemRaw.resY, {
       stripBilingual: nextStrip,
       sizePreset: nextSize,
@@ -2196,7 +2312,8 @@ export default function PlayerLite() {
       const newId = [...after].find((id) => !before.has(id))
       if (newId === undefined) return null
       extSubStreamIdOfRef.current.set(embyIndex, newId)
-      itemRaw.sig = subPrefSig(nextStrip, nextSize)
+      extSubVariantIdRef.current.set(cacheKey, newId)
+      itemRaw.sig = sig
       return newId
     } catch (e) {
       console.warn('[subtitle] 偏好热切换失败', e)
@@ -2209,6 +2326,11 @@ export default function PlayerLite() {
     setSubtitleSizePref(nextSize)
     setStripBilingual(nextStrip)
     setSubSize(nextSize)
+    if (pgsActiveRef.current) {
+      // PGS 位图字幕的字号缩放由 Canvas 渲染循环响应 subSize 立即重绘，双语拆分仅适用文本字幕
+      armHide()
+      return
+    }
     if (CAN_STREAM_RENDER) {
       const cur = preferredSubEmbyRef.current
       if (cur >= 0) applyFallbackSubTrack(cur, nextStrip, nextSize)
@@ -2355,6 +2477,7 @@ export default function PlayerLite() {
           const newId = [...after].find((id) => !before.has(id))
           if (newId !== undefined) {
             extSubStreamIdOfRef.current.set(embyIndex, newId)
+            extSubVariantIdRef.current.set(`${embyIndex}|${subPrefSig(getBilingualStripPref(), getSubtitleSizePref())}`, newId)
             applyTrack(newId)
           } else {
             applyTrack(undefined)
@@ -2418,36 +2541,78 @@ export default function PlayerLite() {
     return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`
   }
 
-  // 右上角实时下载速度 + 进度条缓存进度(独立于统计面板,始终每秒采样一次)
+  // 右上角实时下载速度 + 进度条缓存进度(独立于统计面板,始终每 500ms 采样一次)
   useEffect(() => {
     if (status !== 'ready') {
       liveRxRef.current = null
+      cacheAnchorRef.current = null
       setLiveRateText('↓ 0 KB/s')
       setBufPct(0)
       setCacheSegs([])
       return
     }
+    const updateSmoothedRate = (
+      bytes: number,
+      now: number,
+      loader: MemoryCacheIOLoader | null,
+      activeFetching: boolean,
+    ) => {
+      let state = liveRxRef.current
+      if (!state || state.loader !== loader || (state.samples.length > 0 && bytes < state.samples[state.samples.length - 1].bytes)) {
+        state = { samples: [{ bytes, t: now }], lastActiveBps: 0, lastActiveAt: 0, loader }
+        liveRxRef.current = state
+        setLiveRateText(loader && !activeFetching && loader.getCacheBytes() > 0 ? '已缓冲' : '↓ 0 KB/s')
+        return
+      }
+      state.samples.push({ bytes, t: now })
+      // 保留最近 2.5 秒的滑动窗口，消除突发 Range 拉流造成的“0 KB/s ↔ 40 MB/s”剧烈抖动
+      while (state.samples.length > 2 && now - state.samples[0].t > 2500) {
+        state.samples.shift()
+      }
+      const first = state.samples[0]
+      const dt = (now - first.t) / 1000
+      const delta = Math.max(0, bytes - first.bytes)
+      const bps = dt > 0.15 ? delta / dt : 0
+      if (bps > 1024) {
+        state.lastActiveBps = bps
+        state.lastActiveAt = now
+        setLiveRateText(formatRateText(bps))
+        return
+      }
+      if (activeFetching) {
+        // 正在发请求但本窗口刚起步：短时保留最近速度，超过 3s 无字节再显示 0 KB/s
+        const shown = now - state.lastActiveAt < 3000 ? state.lastActiveBps : 0
+        setLiveRateText(formatRateText(shown))
+      } else if (loader && loader.getCacheBytes() > 0) {
+        setLiveRateText('已缓冲')
+      } else {
+        setLiveRateText('↓ 0 KB/s')
+      }
+    }
+
     const collect = () => {
       const ui = playerRef.current
-      const now = performance.now()
-      const ms = msRef.current
-      const d = durRef.current
-      const size = Number(ms?.Size ?? 0)
+        const now = performance.now()
+        const ms = msRef.current
+        let d = durRef.current
+        if (!(d > 0)) {
+          try {
+            const gd = Number(ui?.getDuration?.() ?? 0) / 1000
+            if (Number.isFinite(gd) && gd > 0) d = gd
+          } catch { /* ignore */ }
+        }
+        if (!(d > 0) && ms?.RunTimeTicks && ms.RunTimeTicks > 0) {
+          d = ms.RunTimeTicks / 10_000_000
+        }
+        const size = Number(ms?.Size ?? 0)
       const streams = ms?.MediaStreams ?? []
       const bitrate = streams.reduce((acc, x) => acc + Number((x as { BitRate?: number }).BitRate ?? 0), 0)
-      const bytesPerSec = size > 0 ? size / d : bitrate > 0 ? bitrate / 8 : 0
+      const bytesPerSec = size > 0 && d > 0 ? size / d : bitrate > 0 ? bitrate / 8 : 0
 
       // ---------- 内存缓存 Loader:真实网络速率 + 多段缓存区间 ----------
       const loader = cacheLoaderRef.current
       if (loader) {
-        const netBytes = loader.getNetBytes()
-        const prev = liveRxRef.current
-        let bps = 0
-        if (prev && prev.loader === loader && now > prev.t && netBytes >= prev.bytes) {
-          bps = (netBytes - prev.bytes) / ((now - prev.t) / 1000)
-        }
-        liveRxRef.current = { bytes: netBytes, t: now, loader }
-        setLiveRateText(formatRateText(bps))
+        updateSmoothedRate(loader.getNetBytes(), now, loader, loader.isFetching())
         setBufPct(0)
 
         if (!(d > 0)) {
@@ -2457,33 +2622,73 @@ export default function PlayerLite() {
         const loaderTotal = loader.getTotalSize() ?? 0
         const totalBytes = loaderTotal > 0 ? loaderTotal : size > 0 ? size : bytesPerSec > 0 ? bytesPerSec * d : 0
         const raw = loader.getCachedRanges()
+        const lockTarget = seekCtl.getLockTarget()
+        const rawCurSec = Number(ui?.currentTime ?? 0) / 1000
+        const curSec = Math.max(0, Math.min(d, lockTarget ?? (Number.isFinite(rawCurSec) ? rawCurSec : curRef.current)))
+        const curPct = (curSec / d) * 100
+
+        // 同时统计 libmedia 内部已解封装进入播放队列的缓冲时长(videoPacketQueueLength / fps)：
+        // MemoryCacheIOLoader 的分块缓存反映文件级 Range 缓冲；libmedia 队列反映已经读入解码器的 20s 预读缓冲。
+        // 两者取并集，彻底避免“内存缓存刚好被解封装读走、或快进/快退后新区间刚开始拉取时”白点右侧出现空白。
+        let queueBufSec = 0
+        try {
+          const stq = ui?.getStats?.() as {
+            videoPacketQueueLength?: unknown
+            audioPacketQueueLength?: unknown
+            videoEncodeFramerate?: unknown
+            videoRenderFramerate?: unknown
+          } | undefined
+          const vq = Number(stq?.videoPacketQueueLength ?? 0)
+          const fpsHint = Number(stq?.videoEncodeFramerate ?? 0) || Number(stq?.videoRenderFramerate ?? 0) || 24
+          if (vq > 0 && fpsHint > 0) queueBufSec = Math.min(60, vq / Math.max(10, Math.min(120, fpsHint)))
+        } catch { /* ignore */ }
+
+        const segs: Array<{ l: number; w: number }> = []
         if (totalBytes > 0 && raw.length) {
-          const curSec = Math.max(0, Math.min(d, Number(ui?.currentTime ?? 0) / 1000))
           const posByte = Math.max(0, Math.min(totalBytes, loader.getCurrentPos()))
-          // 仅当 posByte 确实落在有效媒体区间时才用 (curSec, posByte) 锚定，
-          // 防止重载瞬间 posByte 回到文件头(接近 0)而 curSec 在片中导致整条缓存映射错乱。
+          const isSeekingNow = lockTarget !== null || Number(ui?.getStatus?.() ?? 0) === 9
+
+          // 校验 posByte 与 curSec 是否在合理比例范围内（防止 seek 瞬间 posByte 还在旧位置或文件头/尾部 Cues）：
+          const timeRatio = curSec / d
+          const byteRatio = posByte / totalBytes
           const activeRange =
             raw.find((r) => posByte >= r.start && posByte <= r.end) ??
             raw.find((r) => posByte >= r.start - 4 * 1024 * 1024 && posByte <= r.end + 4 * 1024 * 1024)
+          const ratioPlausible = Math.abs(byteRatio - timeRatio) < 0.35
           const posReasonable = posByte > 0 && posByte < totalBytes && (posByte > totalBytes * 0.01 || curSec < 30)
-          const hasValidAnchor = Boolean(activeRange) && curSec > 0.5 && curSec < d - 0.5 && posReasonable
-          const curPct = (curSec / d) * 100
+
+          if (!isSeekingNow && activeRange && curSec > 0.5 && curSec < d - 0.5 && posReasonable && ratioPlausible) {
+            cacheAnchorRef.current = { sec: curSec, byte: posByte }
+          }
+
+          const anchor = !isSeekingNow && activeRange && posReasonable && ratioPlausible
+            ? { sec: curSec, byte: posByte }
+            : cacheAnchorRef.current
+
+          const hasValidAnchor = Boolean(
+            anchor &&
+            anchor.sec > 0.5 &&
+            anchor.sec < d - 0.5 &&
+            anchor.byte > 0 &&
+            anchor.byte < totalBytes &&
+            Math.abs(anchor.byte / totalBytes - anchor.sec / d) < 0.35,
+          )
+          const anchorPct = hasValidAnchor ? (anchor!.sec / d) * 100 : 0
+          const anchorByte = hasValidAnchor ? anchor!.byte : 0
           const byteToPct = (b: number): number => {
             const clamped = Math.max(0, Math.min(totalBytes, b))
             if (!hasValidAnchor) return (clamped / totalBytes) * 100
-            if (clamped <= posByte) return (clamped / posByte) * curPct
-            return curPct + ((clamped - posByte) / (totalBytes - posByte)) * (100 - curPct)
+            if (clamped <= anchorByte) return (clamped / anchorByte) * anchorPct
+            return anchorPct + ((clamped - anchorByte) / (totalBytes - anchorByte)) * (100 - anchorPct)
           }
 
-          const segs: Array<{ l: number; w: number }> = []
           for (const r of raw) {
             let l = byteToPct(r.start)
             let e = byteToPct(r.end)
             if (!Number.isFinite(l) || !Number.isFinite(e)) continue
-            // 当前播放点所在段(或紧贴白点右侧 1.5% 内的首个预读段)强制无缝贴合白点，
-            // 彻底消除白点和灰色缓存条之间漂浮断开的缝隙。
-            const isActive = hasValidAnchor && activeRange && r === activeRange
-            const nearRightOfThumb = l > curPct && l - curPct <= 1.5 && e > curPct
+            // 当前活动段(或白点右侧 1.5% 内的首个预读段)无缝贴合白点
+            const isActive = !isSeekingNow && hasValidAnchor && activeRange && r === activeRange
+            const nearRightOfThumb = !isSeekingNow && l > curPct && l - curPct <= 1.5 && e > curPct
             if (isActive || nearRightOfThumb) {
               if (l > curPct) l = curPct
               if (e < curPct) e = curPct
@@ -2491,33 +2696,42 @@ export default function PlayerLite() {
             l = Math.max(0, Math.min(100, l))
             e = Math.max(0, Math.min(100, e))
             if (e - l < 0.05) {
-              if (isActive) e = Math.min(100, l + 0.15)
+              if (r.end - r.start >= 512 * 1024) e = Math.min(100, l + 0.35)
               else continue
             }
-            const last = segs[segs.length - 1]
-            if (last && l <= last.l + last.w + 0.2) {
-              last.w = Number((Math.max(last.l + last.w, e) - last.l).toFixed(2))
-            } else if (segs.length < 120) {
-              segs.push({ l: Number(l.toFixed(2)), w: Number((e - l).toFixed(2)) })
-            }
+            segs.push({ l, w: e - l })
           }
-          setCacheSegs(segs)
-        } else {
-          setCacheSegs([])
         }
+
+        // 把 libmedia 内部解封装队列的实时缓冲段并入 cacheSegs，保证只要播放器队列里有数据，
+        // 白点右侧永远有一段紧贴的浅色缓存条，不会因为字节映射偏移或刚 seek 完而消失。
+        if (queueBufSec > 0.5) {
+          const qEnd = Math.min(100, ((curSec + queueBufSec) / d) * 100)
+          if (qEnd > curPct) {
+            segs.push({ l: curPct, w: Math.max(0.35, qEnd - curPct) })
+          }
+        }
+
+        // 按起点排序并合并相邻/重叠段
+        segs.sort((a, b) => a.l - b.l)
+        const merged: Array<{ l: number; w: number }> = []
+        for (const s of segs) {
+          const e = Math.min(100, s.l + s.w)
+          const last = merged[merged.length - 1]
+          if (last && s.l <= last.l + last.w + 0.25) {
+            last.w = Number((Math.max(last.l + last.w, e) - last.l).toFixed(2))
+          } else if (merged.length < 120) {
+            merged.push({ l: Number(s.l.toFixed(2)), w: Number((e - s.l).toFixed(2)) })
+          }
+        }
+        setCacheSegs(merged)
         return
       }
 
       // ---------- 回退路径(libmedia 内置 FetchIOLoader:HLS/转码等) ----------
       const st = ui?.getStats?.()
       const rx = Number(st?.bufferReceiveBytes ?? 0)
-      const prev = liveRxRef.current
-      let bps = 0
-      if (prev && prev.loader == null && now > prev.t && rx >= prev.bytes) {
-        bps = (rx - prev.bytes) / ((now - prev.t) / 1000)
-      }
-      liveRxRef.current = { bytes: rx, t: now, loader: null }
-      setLiveRateText(formatRateText(bps))
+      updateSmoothedRate(rx, now, null, true)
       setCacheSegs([])
 
       // 缓存进度(下载/解封装已读到的位置):
@@ -2541,9 +2755,9 @@ export default function PlayerLite() {
       setBufPct(Math.min(1000, Math.round((end / d) * 1000)))
     }
     collect()
-    const t = window.setInterval(collect, 1000)
+    const t = window.setInterval(collect, 500)
     return () => window.clearInterval(t)
-  }, [status])
+  }, [status, seekCtl])
 
   useEffect(() => {
     if (!diagOpen || status !== 'ready') return
@@ -2634,9 +2848,9 @@ export default function PlayerLite() {
       switch (e.key) {
         case ' ':
         case 'k':
+        case 'K':
           e.preventDefault()
-          pausedRef.current ? void player.play().catch(() => {}) : player.pause()
-          pausedRef.current = !pausedRef.current
+          togglePlay()
           break
         case 'ArrowLeft':
           commitSeek(Number(player.currentTime ?? 0) / 1000 - (e.shiftKey ? 60 : 10))
@@ -2662,7 +2876,7 @@ export default function PlayerLite() {
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keyup', onKeyUp)
     }
-  }, [navigate, commitSeek, startBoost, endBoost])
+  }, [navigate, commitSeek, startBoost, endBoost, togglePlay])
 
   // 无 WebGL MediaStream 软渲染模式:DOM overlay 绘制固定格式 ASS 字幕(该模式 libmedia 不建内置字幕渲染器)
   useEffect(() => {
@@ -2880,11 +3094,12 @@ export default function PlayerLite() {
       const cw = Math.max(1, Math.round(canvas.clientWidth || canvas.getBoundingClientRect().width))
       const ch = Math.max(1, Math.round(canvas.clientHeight || canvas.getBoundingClientRect().height))
       const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
-      const key = `${ds?.id ?? 0}|${cw}x${ch}|${dpr}`
+      const pgsScale = PGS_SIZE_SCALE[subSize] ?? 1
+      const key = `${ds?.id ?? 0}|${cw}x${ch}|${dpr}|${pgsScale}`
       if (key === lastKey) return
       lastKey = key
       const vStream = (msRef.current?.MediaStreams ?? []).find((x) => x.Type === 'Video')
-      renderPgsToCanvas(canvas, ds, cw, ch, vStream?.Width ?? 0, vStream?.Height ?? 0)
+      renderPgsToCanvas(canvas, ds, cw, ch, vStream?.Width ?? 0, vStream?.Height ?? 0, pgsScale)
       if (ds && !ds.clear && ds.items.length > 0 && !loggedFirstPaint) {
         loggedFirstPaint = true
         console.info(`[pgs] 首次绘制字幕到 Canvas: ${cw}x${ch}, items=${ds.items.length}, ptsMs=${ds.ptsMs}, nowMs=${Math.round(nowMs)}`)
@@ -2892,13 +3107,13 @@ export default function PlayerLite() {
     }
     raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
-  }, [pgsActive, subOn, status])
+  }, [pgsActive, subOn, status, subSize])
 
   return (
     <div
       ref={shellRef}
       className={`ui-player-page ${forceLandscape ? 'ui-force-landscape' : ''} ${!showControls && status === 'ready' && !paused ? 'ui-hide-cursor' : ''}`}
-      onMouseMove={() => setShowControls(true)}
+      onMouseMove={() => { setShowControls(true); armHide() }}
     >
       {item && (
         <div className={`ui-top ${!showControls && status === 'ready' && !paused ? 'ui-hidden' : ''}`}>
@@ -3058,6 +3273,7 @@ export default function PlayerLite() {
               onPointerDown={(e) => { setSeekDragging(true); setSeekPreview(Number((e.target as HTMLInputElement).value)) }}
               onInput={(e) => { setSeekDragging(true); setSeekPreview(Number((e.target as HTMLInputElement).value)) }}
               onPointerUp={(e) => { setSeekDragging(false); commitSeek((Number((e.target as HTMLInputElement).value) / 1000) * dur) }}
+              onPointerCancel={() => setSeekDragging(false)}
               onKeyUp={() => { setSeekDragging(false); commitSeek((seekPreview / 1000) * dur) }}
               className="ui-progress"
               aria-label="进度"
@@ -3128,23 +3344,32 @@ export default function PlayerLite() {
                     </div>
                   )}
 
-                  <div className="ui-sub-label">显示模式</div>
-                  <div className="ui-seg">
-                    <button
-                      type="button"
-                      className={!stripBilingual ? 'ui-on' : ''}
-                      onClick={() => { void reloadSubPrefs(false, subSize) }}
-                    >
-                      双语 · 日+中
-                    </button>
-                    <button
-                      type="button"
-                      className={stripBilingual ? 'ui-on' : ''}
-                      onClick={() => { void reloadSubPrefs(true, subSize) }}
-                    >
-                      仅中文
-                    </button>
-                  </div>
+                  {!pgsActive && (
+                    <>
+                      <div className="ui-sub-label">显示模式</div>
+                      <div className="ui-seg">
+                        <button
+                          type="button"
+                          className={!stripBilingual ? 'ui-on' : ''}
+                          onClick={() => { void reloadSubPrefs(false, subSize) }}
+                        >
+                          双语 · 日+中
+                        </button>
+                        <button
+                          type="button"
+                          className={stripBilingual ? 'ui-on' : ''}
+                          onClick={() => { void reloadSubPrefs(true, subSize) }}
+                        >
+                          仅中文
+                        </button>
+                      </div>
+                    </>
+                  )}
+                  {pgsActive && (
+                    <div className="ui-sub-label" style={{ opacity: 0.72 }}>
+                      位图字幕 · 支持下方字号缩放
+                    </div>
+                  )}
 
                   <div className="ui-sub-label">字号大小</div>
                   <div className="ui-seg">
