@@ -2185,32 +2185,41 @@ export default function PlayerLite() {
   }, [])
   escalateRef.current = escalateToMSE
 
+  // 手机端：点击“全屏”按钮时若已在 CSS 模拟横屏态，再点一次直接退出，不再重复进全屏
+  const forceLandscapeRef = useRef(false)
+  useEffect(() => { forceLandscapeRef.current = forceLandscape }, [forceLandscape])
   const toggleFullscreen = useCallback(() => {
     const el = shellRef.current as (HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | null
+    const doc = document as Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> | void }
+    const isFs = Boolean(document.fullscreenElement || doc.webkitFullscreenElement)
     try {
-      if (document.fullscreenElement) {
+      if (isFs || forceLandscapeRef.current) {
         clearOrientRetry()
         setForceLandscape(false)
         kickResize()
         try { (screen.orientation as ScreenOrientation & { unlock?: () => void }).unlock?.() } catch { /* ignore */ }
-        void document.exitFullscreen().catch(() => {})
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+        else if (doc.webkitFullscreenElement) void Promise.resolve(doc.webkitExitFullscreen?.()).catch(() => {})
         return
       }
       const req = el?.requestFullscreen?.bind(el) ?? el?.webkitRequestFullscreen?.bind(el)
       if (!req) {
-        reportFatal('当前浏览器不支持网页全屏 API,请改用 Chrome')
+        // iOS Safari 等不支持 Fullscreen API：直接走 CSS 模拟横屏，不弹红色错误浮层
         setForceLandscape(true)
+        kickResize()
         return
       }
       Promise.resolve(req()).then(() => {
         tryLockLandscape(0)
         kickResize()
-      }).catch((e: unknown) => {
-        reportFatal('进入全屏失败: ' + String((e as Error)?.message ?? e))
+      }).catch(() => {
+        // 全屏 API 被移动端浏览器拒绝时静默降级为 CSS 模拟横屏，不弹红色错误浮层
         setForceLandscape(true)
+        kickResize()
       })
-    } catch (e) {
-      reportFatal('全屏异常: ' + String((e as Error)?.message ?? e))
+    } catch {
+      setForceLandscape(true)
+      kickResize()
     }
   }, [tryLockLandscape, clearOrientRetry, kickResize])
 
@@ -2301,11 +2310,13 @@ export default function PlayerLite() {
     const surface = surfaceRef.current
     if (!surface) return
     const detach = attachMobileGestures(surface, {
-      onSingleTap: () => setShowControls((v) => {
-        if (!v) armHide()
-        else if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
-        return !v
-      }),
+      onSingleTap: () => {
+        setShowControls((v) => {
+          if (!v) armHide()
+          else if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current)
+          return !v
+        })
+      },
       onDoubleTap: (zone) => {
         setShowControls(true)
         armHide()
@@ -2915,14 +2926,20 @@ export default function PlayerLite() {
 
   useEffect(() => {
     if (!forceLandscape) return
+    let mountedWithFs = Boolean(document.fullscreenElement)
     const onFsChange = () => {
-      if (!document.fullscreenElement) {
+      if (document.fullscreenElement) {
+        mountedWithFs = true
+      } else if (mountedWithFs) {
         clearOrientRetry()
         setForceLandscape(false)
       }
     }
     const onResize = () => {
-      if (window.innerWidth > window.innerHeight) setForceLandscape(false)
+      if (window.innerWidth > window.innerHeight) {
+        setForceLandscape(false)
+        kickResize()
+      }
     }
     document.addEventListener('fullscreenchange', onFsChange)
     window.addEventListener('resize', onResize)
@@ -3208,7 +3225,14 @@ export default function PlayerLite() {
     <div
       ref={shellRef}
       className={`ui-player-page ${forceLandscape ? 'ui-force-landscape' : ''} ${!showControls && status === 'ready' && !paused ? 'ui-hide-cursor' : ''}`}
-      onMouseMove={() => { setShowControls(true); armHide() }}
+      onPointerMove={(e) => {
+        // 仅响应真实鼠标移动！手机触屏点一下会合成一个兼容 mousemove 事件，
+        // 此前 onMouseMove 会先触发 setShowControls(true)，260ms 后 onSingleTap 再取反成 false，
+        // 导致手机点一下屏幕控制栏“闪一下就消失”。
+        if (e.pointerType !== 'mouse') return
+        setShowControls(true)
+        armHide()
+      }}
     >
       {item && (
         <div className={`ui-top ${!showControls && status === 'ready' && !paused ? 'ui-hidden' : ''}`}>

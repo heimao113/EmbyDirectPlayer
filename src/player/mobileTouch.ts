@@ -75,13 +75,25 @@ export function attachMobileGestures(surface: HTMLElement, h: MobileGestureHandl
   }
   let active: GestureState | null = null
 
-  const localPoint = (e: PointerEvent) => {
+    const localPoint = (e: PointerEvent) => {
     const r = surface.getBoundingClientRect()
+    const w = surface.clientWidth || r.width
+    const h = surface.clientHeight || r.height
+    // CSS 模拟横屏(rotate(90deg))时，boundingRect 的宽/高与元素自身坐标系旋转了 90°
+    const rotated = Boolean(surface.closest('.ui-force-landscape'))
+    if (rotated && r.width > 0 && r.height > 0) {
+      const rx = e.clientX - r.left
+      const ry = e.clientY - r.top
+      // 顺时针旋转 90° 后：元素内部 x = ry，元素内部 y = r.width - rx
+      return { x: ry, y: r.width - rx, w, h }
+    }
     return { x: e.clientX - r.left, y: e.clientY - r.top, w: r.width, h: r.height }
   }
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.pointerType !== 'touch') return
+    // 防止点击控制栏或按钮时误触发画布手势
+    if ((e.target as HTMLElement | null)?.closest('.ui-controls, .ui-top, .gx-center-controls, .ui-menu')) return
     const p = localPoint(e)
     active = {
       type: 'down',

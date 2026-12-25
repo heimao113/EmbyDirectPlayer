@@ -1613,10 +1613,25 @@ img { -webkit-user-drag: none; }
 .ui-player-page:fullscreen { width: 100vw; height: 100vh; height: 100dvh; }
 .ui-player-page:-webkit-full-screen { width: 100vw; height: 100vh; height: 100dvh; }
 .ui-player-page.ui-force-landscape {
+  position: fixed;
+  inset: auto;
+  top: 50%;
+  left: 50%;
   width: 100vh;
   height: 100vw;
   width: 100dvh;
   height: 100dvw;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+  border-radius: 0;
+  z-index: 99990;
+}
+.ui-player-page:fullscreen .ui-surface canvas,
+.ui-player-page:-webkit-full-screen .ui-surface canvas,
+.ui-player-page.ui-force-landscape .ui-surface canvas {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain;
 }
 
 @media (max-width: 768px) {
