@@ -1401,3 +1401,95 @@ img { -webkit-user-drag: none; }
 .ui-menu-sep { height: 1px; background: rgba(255, 255, 255, 0.1); margin: 4px 6px; }
 .ui-menu-sizes { display: flex; gap: 4px; padding: 2px 6px 4px; }
 .ui-menu-size { flex: 1; text-align: center !important; padding: 4px 6px !important; }
+
+/* ============ 播放器画面/控件跨分辨率自适应 ============ */
+.ui-player-page { overflow: hidden; }
+.ui-surface video,
+.ui-surface canvas { max-width: 100%; max-height: 100%; }
+.ui-top {
+  padding: calc(14px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) 14px calc(20px + env(safe-area-inset-left, 0px));
+  gap: 10px;
+  min-width: 0;
+}
+.ui-top .back-pill { flex-shrink: 0; }
+.ui-title { flex: 1 1 auto; min-width: 0; }
+.ui-top-status { flex-shrink: 0; }
+.ui-controls {
+  padding: 28px calc(22px + env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px)) calc(22px + env(safe-area-inset-left, 0px));
+}
+.ui-menu {
+  max-height: calc(100dvh - 112px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.ui-sub-card {
+  width: min(270px, calc(100vw - 24px));
+  max-height: min(72dvh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ui-diag {
+  top: calc(72px + env(safe-area-inset-top, 0px));
+  right: calc(22px + env(safe-area-inset-right, 0px));
+  width: min(290px, calc(100vw - 24px));
+  max-height: calc(100dvh - 128px);
+  overflow-y: auto;
+}
+.ui-player-page:fullscreen { width: 100vw; height: 100vh; height: 100dvh; }
+.ui-player-page:-webkit-full-screen { width: 100vw; height: 100vh; height: 100dvh; }
+.ui-player-page.ui-force-landscape {
+  width: 100vh;
+  height: 100vw;
+  width: 100dvh;
+  height: 100dvw;
+}
+
+@media (max-width: 768px) {
+  .ui-top {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 10px calc(12px + env(safe-area-inset-left, 0px));
+    gap: 8px;
+  }
+  .ui-title { font-size: 12px; }
+  .ui-controls {
+    padding: 14px calc(10px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));
+  }
+  .ui-diag {
+    top: calc(50px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    max-height: calc(100dvh - 84px);
+  }
+  .ui-menu { max-height: calc(100dvh - 92px); }
+  .ui-sub-card { width: min(270px, calc(100vw - 16px)); max-height: min(68dvh, 520px); }
+}
+
+@media (max-width: 420px) {
+  .ui-top-status { gap: 4px; }
+  .ui-live-rate { padding: 3px 7px; font-size: 10.5px; }
+  .ui-badge { padding: 3px 7px; font-size: 10.5px; }
+  .ui-sub-card { width: calc(100vw - 16px); }
+  .ui-seg button { font-size: 11px !important; }
+  .ui-time { font-size: 10.5px; }
+}
+
+@media (max-height: 520px) {
+  .ui-top {
+    padding-top: calc(6px + env(safe-area-inset-top, 0px));
+    padding-bottom: 6px;
+  }
+  .gx-center-controls { gap: 20px; }
+  .gx-center-btn.side { width: 40px; height: 40px; }
+  .gx-center-btn.main { width: 52px; height: 52px; }
+  .ui-controls {
+    padding-top: 16px;
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .ui-progress-row { padding: 6px 0 4px; }
+  .ui-buttons button { height: 30px; min-width: 30px; }
+  .ui-menu { max-height: calc(100dvh - 84px); }
+  .ui-sub-card { max-height: calc(100dvh - 96px); }
+  .ui-diag {
+    top: calc(42px + env(safe-area-inset-top, 0px));
+    max-height: calc(100dvh - 74px);
+  }
+}

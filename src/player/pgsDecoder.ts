@@ -526,12 +526,23 @@ export function renderPgsToCanvas(
 ): void {
   const cw = Math.max(1, Math.round(containerWidth))
   const ch = Math.max(1, Math.round(containerHeight))
-  if (canvas.width !== cw || canvas.height !== ch) {
-    canvas.width = cw
-    canvas.height = ch
+  // HiDPI/高分屏:按 devicePixelRatio 提高 Canvas 像素密度,避免字幕放大发虚;
+  // 限制最大像素数(约 4K 级别)防止 4K@2x 等场景显存/内存暴涨。
+  const rawDpr = typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1
+  let dpr = Math.min(2, Math.max(1, rawDpr))
+  const maxPixels = 8_400_000
+  if (cw * ch * dpr * dpr > maxPixels) {
+    dpr = Math.max(1, Math.sqrt(maxPixels / (cw * ch)))
+  }
+  const pw = Math.max(1, Math.round(cw * dpr))
+  const ph = Math.max(1, Math.round(ch * dpr))
+  if (canvas.width !== pw || canvas.height !== ph) {
+    canvas.width = pw
+    canvas.height = ph
   }
   const ctx = canvas.getContext('2d')
   if (!ctx) return
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, cw, ch)
   if (!ds || ds.clear || ds.items.length === 0) return
 

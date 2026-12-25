@@ -1519,25 +1519,37 @@ export default function PlayerLite() {
   const syncOverlayRect = useCallback(() => {
     const surface = surfaceRef.current
     if (!surface) return
-    const rect = surface.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return
+    // 使用布局尺寸(clientWidth/Height)而不是 getBoundingClientRect:
+    // 强制横屏时父容器带 rotate(90deg),boundingRect 会交换宽高,导致字幕框/缩放错位。
+    const bw = surface.clientWidth || surface.getBoundingClientRect().width
+    const bh = surface.clientHeight || surface.getBoundingClientRect().height
+    if (bw <= 0 || bh <= 0) return
 
     const v = msRef.current?.MediaStreams?.find((x) => x.Type === 'Video')
-    const vw = v?.Width || 16
-    const vh = v?.Height || 9
-    const containerRatio = rect.width / rect.height
+    let vw = v?.Width || 0
+    let vh = v?.Height || 0
+    if (!(vw > 0 && vh > 0)) {
+      try {
+        const st = playerRef.current?.getStats?.() as { width?: unknown; height?: unknown } | undefined
+        vw = Number(st?.width ?? 0)
+        vh = Number(st?.height ?? 0)
+      } catch { /* ignore */ }
+    }
+    if (!(vw > 0 && vh > 0)) { vw = 16; vh = 9 }
+
+    const containerRatio = bw / bh
     const videoRatio = vw / vh
 
-    let w = rect.width
-    let h = rect.height
+    let w = bw
+    let h = bh
     let left = 0
     let top = 0
     if (containerRatio > videoRatio) {
-      w = rect.height * videoRatio
-      left = (rect.width - w) / 2
+      w = bh * videoRatio
+      left = (bw - w) / 2
     } else {
-      h = rect.width / videoRatio
-      top = (rect.height - h) / 2
+      h = bw / videoRatio
+      top = (bh - h) / 2
     }
 
     const assBoxes = surface.querySelectorAll('.ASS-box')
@@ -1556,17 +1568,46 @@ export default function PlayerLite() {
 
   useEffect(() => {
     if (status !== 'ready') return
-    syncOverlayRect()
-    window.addEventListener('resize', syncOverlayRect)
-    document.addEventListener('fullscreenchange', syncOverlayRect)
-    const mo = new MutationObserver(() => syncOverlayRect())
-    if (surfaceRef.current) {
-      mo.observe(surfaceRef.current, { childList: true, subtree: true })
+    let raf = 0
+    const applyViewportSize = () => {
+      raf = 0
+      const surface = surfaceRef.current
+      if (!surface) return
+      const w = Math.max(1, Math.round(surface.clientWidth || surface.getBoundingClientRect().width))
+      const h = Math.max(1, Math.round(surface.clientHeight || surface.getBoundingClientRect().height))
+      if (!CAN_STREAM_RENDER) {
+        try {
+          const p = playerRef.current
+          if (p && typeof p.resize === 'function') p.resize(w, h)
+        } catch { /* ignore */ }
+      }
+      syncOverlayRect()
     }
+    const scheduleViewportSize = () => {
+      if (raf) return
+      raf = window.requestAnimationFrame(applyViewportSize)
+    }
+    syncOverlayRect()
+    scheduleViewportSize()
+    const mo = new MutationObserver(() => syncOverlayRect())
+    const surface = surfaceRef.current
+    if (surface) mo.observe(surface, { childList: true, subtree: true })
+    const ro = typeof ResizeObserver !== 'undefined' && surface
+      ? new ResizeObserver(() => scheduleViewportSize())
+      : null
+    if (ro && surface) ro.observe(surface)
+    window.addEventListener('resize', scheduleViewportSize)
+    window.addEventListener('orientationchange', scheduleViewportSize)
+    document.addEventListener('fullscreenchange', scheduleViewportSize)
+    window.visualViewport?.addEventListener('resize', scheduleViewportSize)
     return () => {
-      window.removeEventListener('resize', syncOverlayRect)
-      document.removeEventListener('fullscreenchange', syncOverlayRect)
+      if (raf) window.cancelAnimationFrame(raf)
       mo.disconnect()
+      ro?.disconnect()
+      window.removeEventListener('resize', scheduleViewportSize)
+      window.removeEventListener('orientationchange', scheduleViewportSize)
+      document.removeEventListener('fullscreenchange', scheduleViewportSize)
+      window.visualViewport?.removeEventListener('resize', scheduleViewportSize)
     }
   }, [status, gotFirstFrame, forceLandscape, syncOverlayRect])
 
@@ -1959,9 +2000,11 @@ export default function PlayerLite() {
       window.setTimeout(() => {
         try { window.dispatchEvent(new Event('resize')) } catch { /* ignore */ }
         try {
-          const rect = surfaceRef.current?.getBoundingClientRect()
-          if (rect && rect.width > 0 && rect.height > 0) {
-            playerRef.current?.resize(Math.round(rect.width), Math.round(rect.height))
+          const surface = surfaceRef.current
+          if (surface && !CAN_STREAM_RENDER) {
+            const w = Math.round(surface.clientWidth || surface.getBoundingClientRect().width)
+            const h = Math.round(surface.clientHeight || surface.getBoundingClientRect().height)
+            if (w > 0 && h > 0) playerRef.current?.resize(w, h)
           }
           syncOverlayRect()
         } catch { /* ignore */ }
@@ -2696,14 +2739,15 @@ export default function PlayerLite() {
         lastKey = ''
         return
       }
-      const rect = overlay.getBoundingClientRect()
+      const overflowW = overlay.clientWidth || overlay.getBoundingClientRect().width
+      const overflowH = overlay.clientHeight || overlay.getBoundingClientRect().height
       const sv = streamVideoRef.current
-      let contentH = rect.height
+      let contentH = overflowH
       let offsetY = 0
       if (sv && sv.videoWidth > 0 && sv.videoHeight > 0) {
-        const scale = Math.min(rect.width / sv.videoWidth, rect.height / sv.videoHeight)
+        const scale = Math.min(overflowW / sv.videoWidth, overflowH / sv.videoHeight)
         contentH = sv.videoHeight * scale
-        offsetY = (rect.height - contentH) / 2
+        offsetY = (overflowH - contentH) / 2
       }
       const resY = (bottom ?? tops[0])?.resY || 1080
       const marginV = Math.max(8, Math.round(contentH / 18))
@@ -2833,10 +2877,10 @@ export default function PlayerLite() {
       if (!decoder || !p) return
       const nowMs = Number(p.currentTime ?? 0)
       const ds = decoder.getActiveDisplaySet(nowMs)
-      const rect = canvas.getBoundingClientRect()
-      const cw = Math.max(1, Math.round(rect.width))
-      const ch = Math.max(1, Math.round(rect.height))
-      const key = `${ds?.id ?? 0}|${cw}x${ch}`
+      const cw = Math.max(1, Math.round(canvas.clientWidth || canvas.getBoundingClientRect().width))
+      const ch = Math.max(1, Math.round(canvas.clientHeight || canvas.getBoundingClientRect().height))
+      const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
+      const key = `${ds?.id ?? 0}|${cw}x${ch}|${dpr}`
       if (key === lastKey) return
       lastKey = key
       const vStream = (msRef.current?.MediaStreams ?? []).find((x) => x.Type === 'Video')
